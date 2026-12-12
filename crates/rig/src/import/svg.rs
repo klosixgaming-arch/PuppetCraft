@@ -53,7 +53,7 @@ pub fn parse_svg_puppet(default_name: &str, bytes: &[u8]) -> Result<ImportedPupp
             continue;
         }
 
-        if raw_tag.starts_with('g') && raw_tag.as_bytes().get(1).is_none_or(|b| b.is_ascii_whitespace() || *b == '/') {
+        if raw_tag.starts_with('g') && raw_tag.as_bytes().get(1).is_none_or(|b| b.is_ascii_whitespace() || *b == b'/') {
             if stack.len() >= MAX_NESTING_DEPTH {
                 return Err(ImportError::InvalidSvg("SVG group nesting exceeds maximum depth".to_owned()));
             }
