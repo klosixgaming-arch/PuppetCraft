@@ -8,13 +8,18 @@ use puppetcraft_engine::Session;
 #[command(name = "puppetcraft-cli", about = "Headless CLI and MCP server for PuppetCraft")]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: CliCommand,
 }
 
 #[derive(Debug, Subcommand)]
-enum Commands {
+enum CliCommand {
     /// List registered engine commands as JSON.
     Commands,
+    /// Import a layered PSD or .puppet archive and print the resulting rig summary as JSON.
+    Import {
+        /// Path to a `.psd` or `.puppet` file.
+        path: PathBuf,
+    },
     /// Start the MCP automation entry point (requires explicit read and write roots).
     Mcp {
         #[arg(long)]
@@ -27,7 +32,7 @@ enum Commands {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Commands => match serde_json::to_string_pretty(&Session::commands()) {
+        CliCommand::Commands => match serde_json::to_string_pretty(&Session::commands()) {
             Ok(json) => {
                 println!("{json}");
                 ExitCode::SUCCESS
@@ -37,7 +42,27 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Commands::Mcp { automation_read_root, automation_write_root } => {
+        CliCommand::Import { path } => {
+            let mut session = Session::default();
+            let args = serde_json::json!({ "path": path.to_string_lossy() });
+            match session.execute("puppet.import", &args) {
+                Ok(result) => match serde_json::to_string_pretty(&result) {
+                    Ok(json) => {
+                        println!("{json}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("puppetcraft-cli: failed to serialize result: {err}");
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(err) => {
+                    eprintln!("puppetcraft-cli import: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        CliCommand::Mcp { automation_read_root, automation_write_root } => {
             let (Some(read_root), Some(write_root)) = (automation_read_root, automation_write_root) else {
                 eprintln!("puppetcraft-cli mcp: refusing to start without both --automation-read-root and --automation-write-root");
                 return ExitCode::FAILURE;
