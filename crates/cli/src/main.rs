@@ -42,11 +42,7 @@ fn main() -> ExitCode {
                 eprintln!("puppetcraft-cli mcp: refusing to start without both --automation-read-root and --automation-write-root");
                 return ExitCode::FAILURE;
             };
-            eprintln!(
-                "puppetcraft-cli mcp: not yet implemented (read root: {}, write root: {})",
-                read_root.display(),
-                write_root.display()
-            );
+            eprintln!("puppetcraft-cli mcp: not yet implemented (read root: {}, write root: {})", read_root.display(), write_root.display());
             ExitCode::FAILURE
         }
     }

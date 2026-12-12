@@ -14,14 +14,7 @@ pub struct FacePose {
 impl FacePose {
     #[must_use]
     pub fn neutral() -> Self {
-        Self {
-            head_offset: Vec2::ZERO,
-            head_tilt_rad: 0.0,
-            left_eye_open: 1.0,
-            right_eye_open: 1.0,
-            gaze: Vec2::ZERO,
-            brow_raise: 0.0,
-        }
+        Self { head_offset: Vec2::ZERO, head_tilt_rad: 0.0, left_eye_open: 1.0, right_eye_open: 1.0, gaze: Vec2::ZERO, brow_raise: 0.0 }
     }
 }
 

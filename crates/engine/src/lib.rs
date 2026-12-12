@@ -73,21 +73,9 @@ impl Session {
                 label: "New Project".to_owned(),
                 description: "Reset the session to a fresh starter puppet project.".to_owned(),
             },
-            CommandSpec {
-                id: "doc.rename".to_owned(),
-                label: "Rename Project".to_owned(),
-                description: "Update the document title.".to_owned(),
-            },
-            CommandSpec {
-                id: "edit.undo".to_owned(),
-                label: "Undo".to_owned(),
-                description: "Revert the last document edit.".to_owned(),
-            },
-            CommandSpec {
-                id: "edit.redo".to_owned(),
-                label: "Redo".to_owned(),
-                description: "Reapply the last undone edit.".to_owned(),
-            },
+            CommandSpec { id: "doc.rename".to_owned(), label: "Rename Project".to_owned(), description: "Update the document title.".to_owned() },
+            CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
+            CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
         ]
     }
 

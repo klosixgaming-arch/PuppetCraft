@@ -94,12 +94,8 @@ mod tests {
 
     #[test]
     fn transform_moves_and_rotates_point() {
-        let t = Transform2D {
-            position: Vec2::new(10.0, 5.0),
-            rotation_rad: std::f32::consts::FRAC_PI_2,
-            scale: Vec2::new(2.0, 1.0),
-            anchor: Vec2::ZERO,
-        };
+        let t =
+            Transform2D { position: Vec2::new(10.0, 5.0), rotation_rad: std::f32::consts::FRAC_PI_2, scale: Vec2::new(2.0, 1.0), anchor: Vec2::ZERO };
         let out = t.apply_point(Vec2::new(1.0, 0.0));
         assert!((out.x - 10.0).abs() < 1e-4);
         assert!(out.y > 6.5);
