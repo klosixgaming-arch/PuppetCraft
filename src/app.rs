@@ -253,6 +253,10 @@ impl eframe::App for PuppetCraftApp {
                     self.panel_state.playhead_frame = min_frame;
                 }
                 let next_frame = self.panel_state.playhead_frame as u64;
+                if self.panel_state.recording && next_frame != prev_frame {
+                    let local_frame = next_frame.saturating_sub(self.panel_state.record_start_frame);
+                    self.panel_state.recorded_face_keys.push((local_frame, self.pose));
+                }
                 if next_frame != prev_frame && scene.timeline.has_stop_marker_at(next_frame) {
                     self.panel_state.playing = false;
                 }
