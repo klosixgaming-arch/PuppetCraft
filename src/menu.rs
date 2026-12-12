@@ -44,6 +44,8 @@ pub enum MenuAction {
     SwitchWorkspace(WorkspaceKind),
     ResetWorkspace,
     TogglePanel(PanelId),
+    ShowShortcuts,
+    ShowPreferences,
     ShowAbout,
     Exit,
     Stub(&'static str),
@@ -136,8 +138,14 @@ pub fn draw_menu_bar(
             ui.separator();
             stub_item(ui, "Edit Original...", "Ctrl+E", true, actions);
             ui.separator();
-            stub_item(ui, "Keyboard Shortcuts...", "Ctrl+Alt+Shift+K", true, actions);
-            stub_item(ui, "Preferences...", "Ctrl+K", true, actions);
+            if shortcut_item(ui, "Keyboard Shortcuts...", "Ctrl+Alt+Shift+K", true) {
+                actions.push(MenuAction::ShowShortcuts);
+                ui.close_menu();
+            }
+            if shortcut_item(ui, "Preferences...", "Ctrl+K", true) {
+                actions.push(MenuAction::ShowPreferences);
+                ui.close_menu();
+            }
         });
 
         ui.menu_button("Scene", |ui| {
@@ -303,7 +311,10 @@ pub fn draw_menu_bar(
                 stub_item(ui, "Recording Lessons", "", true, actions);
                 stub_item(ui, "Online Tutorials", "", true, actions);
             });
-            stub_item(ui, "Keyboard Shortcuts...", "", true, actions);
+            if shortcut_item(ui, "Keyboard Shortcuts...", "F1", true) {
+                actions.push(MenuAction::ShowShortcuts);
+                ui.close_menu();
+            }
             ui.separator();
             stub_item(ui, "PuppetCraft Community...", "", true, actions);
             stub_item(ui, "Provide Feedback...", "", true, actions);
