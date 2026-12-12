@@ -1,6 +1,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, Stroke, Vec2, WidgetText};
 use egui_dock::TabViewer;
 use puppetcraft_capture::FacePose;
+use puppetcraft_doc::{MarkerKind, TrackKind};
 use puppetcraft_engine::Session;
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::PuppetLayer;
@@ -376,39 +377,40 @@ impl StudioTabViewer<'_> {
             );
             painter.rect_filled(pond, CornerRadius::same(18), Color32::from_rgb(0x5B, 0x82, 0xA4));
 
+            let evaluated = self.session.document.evaluate(self.state.playhead_frame as u64, *self.pose, self.viseme);
             draw_clean_room_puppet(
                 &painter,
                 Pos2::new(stage_rect.center().x + stage_w * 0.06, stage_rect.center().y + stage_h * 0.04),
                 stage_h * 0.36,
-                self.pose,
-                self.viseme,
+                &evaluated.pose,
+                evaluated.viseme,
             );
             painter.rect_stroke(stage_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::BORDER_SUBTLE), egui::StrokeKind::Inside);
         });
     }
 
     fn draw_timeline_panel(&mut self, ui: &mut egui::Ui) {
-        let puppet_name = self.active_puppet_name();
-        let tracks: [(&str, &str, Color32, f32); 6] = [
-            (&puppet_name, "Puppet", Color32::from_rgb(0x52, 0x5C, 0x88), 0.72),
-            ("Dragger", "Handle (Left Wrist)", theme::TAKE_BLUE, 0.70),
-            ("Eye Gaze", "Mouse & Touch Input", theme::TAKE_SLATE, 0.72),
-            ("Face", "Camera Input", theme::TAKE_SLATE, 0.71),
-            ("Lip Sync", "Audio Input · Visemes", theme::TAKE_OLIVE, 0.70),
-            ("Voiceover_Take_01.wav", "Audio", theme::TAKE_TEAL, 0.70),
-        ];
+        let timeline = self.session.document.scenes.get(self.session.document.active_scene).map(|s| s.timeline.clone());
+        let Some(timeline) = timeline else {
+            ui.centered_and_justified(|ui| {
+                ui.label(egui::RichText::new("No active scene.").color(theme::TEXT_MUTED));
+            });
+            return;
+        };
+        let total_frames = timeline.duration_frames.max(1) as f32;
 
         egui::SidePanel::left("timeline_tracks").resizable(true).default_width(230.0).show_inside(ui, |ui| {
             egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(6)).show(ui, |ui| {
                 search_box(ui, &mut self.state.timeline_search, "Search tracks...");
                 ui.add_space(6.0);
-                for (idx, (name, sub, _, _)) in tracks.iter().enumerate() {
+                for take in &timeline.takes {
                     ui.horizontal(|ui| {
-                        let icon = if idx == 5 { "🔊" } else { "👁" };
-                        ui.label(egui::RichText::new(icon).color(theme::TEXT_MUTED).size(11.0));
-                        ui.label(egui::RichText::new(*name).color(theme::TEXT_PRIMARY).size(11.0));
+                        let icon = if take.track == TrackKind::Audio { "🔊" } else { "👁" };
+                        let color = if take.muted { theme::TEXT_DISABLED } else { theme::TEXT_MUTED };
+                        ui.label(egui::RichText::new(icon).color(color).size(11.0));
+                        ui.label(egui::RichText::new(track_label(take.track)).color(theme::TEXT_PRIMARY).size(11.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(*sub).color(theme::TEXT_MUTED).size(10.0));
+                            ui.label(egui::RichText::new(&take.name).color(theme::TEXT_MUTED).size(10.0));
                         });
                     });
                     ui.add_space(2.0);
@@ -425,7 +427,6 @@ impl StudioTabViewer<'_> {
             let ruler_h = 24.0;
             let ruler_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + ruler_h));
             painter.rect_filled(ruler_rect, CornerRadius::ZERO, theme::BG_HEADER);
-            let total_frames = 360.0_f32;
             for tick in 0..=12 {
                 let frac = tick as f32 / 12.0;
                 let x = rect.min.x + frac * rect.width();
@@ -433,21 +434,46 @@ impl StudioTabViewer<'_> {
                     [Pos2::new(x, ruler_rect.min.y + 14.0), Pos2::new(x, ruler_rect.max.y)],
                     Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
                 );
+                let tick_secs = ((frac * total_frames) / 24.0) as u32;
                 painter.text(
                     Pos2::new(x + 3.0, ruler_rect.min.y + 6.0),
                     egui::Align2::LEFT_TOP,
-                    format!("0:{:02}", tick * 2),
+                    format!("0:{tick_secs:02}"),
                     egui::FontId::monospace(9.5),
                     theme::TEXT_MUTED,
                 );
             }
 
-            // Track take bars
+            // Work area highlight
+            if timeline.work_area.enabled {
+                let wa_min = rect.min.x + (timeline.work_area.start_frame as f32 / total_frames) * rect.width();
+                let wa_max = rect.min.x + (timeline.work_area.end_frame as f32 / total_frames) * rect.width();
+                let wa_rect = Rect::from_min_max(Pos2::new(wa_min, ruler_rect.max.y - 4.0), Pos2::new(wa_max, ruler_rect.max.y));
+                painter.rect_filled(wa_rect, CornerRadius::ZERO, theme::ACCENT_BLUE);
+            }
+
+            // Markers
+            for marker in &timeline.markers {
+                let mx = rect.min.x + (marker.frame as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
+                let m_color = if marker.kind == MarkerKind::Stop { theme::RECORD_RED } else { Color32::from_rgb(0xE8, 0xB8, 0x38) };
+                painter.circle_filled(Pos2::new(mx, ruler_rect.max.y - 5.0), 4.0, m_color);
+            }
+
+            // Real take bars from Scene.timeline
             let row_h = 20.0;
-            for (idx, (_, _, color, width_frac)) in tracks.iter().enumerate() {
+            for (idx, take) in timeline.takes.iter().enumerate() {
                 let y = ruler_rect.max.y + 6.0 + idx as f32 * (row_h + 3.0);
-                let bar = Rect::from_min_size(Pos2::new(rect.min.x + 2.0, y), Vec2::new((rect.width() * width_frac).max(20.0), row_h - 2.0));
-                painter.rect_filled(bar, CornerRadius::same(2), *color);
+                let x0 = rect.min.x + (take.start_frame as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
+                let x1 = rect.min.x + (take.end_frame as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
+                let bar = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1.max(x0 + 8.0), y + row_h - 2.0));
+                painter.rect_filled(bar, CornerRadius::same(2), track_color(take.track));
+                painter.text(
+                    Pos2::new(bar.min.x + 5.0, bar.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &take.name,
+                    egui::FontId::proportional(10.0),
+                    Color32::WHITE,
+                );
             }
 
             // Interactive playhead scrubbing
@@ -584,6 +610,29 @@ impl StudioTabViewer<'_> {
                 }
             });
         });
+    }
+}
+
+fn track_label(track: TrackKind) -> &'static str {
+    match track {
+        TrackKind::Puppet => "Puppet",
+        TrackKind::Dragger => "Dragger",
+        TrackKind::EyeGaze => "Eye Gaze",
+        TrackKind::Face => "Face",
+        TrackKind::LipSync => "Lip Sync",
+        TrackKind::Trigger => "Triggers",
+        TrackKind::Audio => "Audio",
+    }
+}
+
+fn track_color(track: TrackKind) -> Color32 {
+    match track {
+        TrackKind::Puppet => Color32::from_rgb(0x52, 0x5C, 0x88),
+        TrackKind::Dragger => theme::TAKE_BLUE,
+        TrackKind::EyeGaze | TrackKind::Face => theme::TAKE_SLATE,
+        TrackKind::LipSync => theme::TAKE_OLIVE,
+        TrackKind::Trigger => Color32::from_rgb(0x88, 0x52, 0x7A),
+        TrackKind::Audio => theme::TAKE_TEAL,
     }
 }
 

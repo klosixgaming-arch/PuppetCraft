@@ -158,6 +158,25 @@ impl eframe::App for PuppetCraftApp {
             self.theme_applied = true;
         }
 
+        if self.panel_state.playing {
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+            if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
+                let prev_frame = self.panel_state.playhead_frame as u64;
+                self.panel_state.playhead_frame += dt * scene.fps;
+                let max_frame =
+                    if scene.timeline.work_area.enabled { scene.timeline.work_area.end_frame } else { scene.timeline.duration_frames }.max(1) as f32;
+                let min_frame = if scene.timeline.work_area.enabled { scene.timeline.work_area.start_frame as f32 } else { 0.0 };
+                if self.panel_state.playhead_frame >= max_frame {
+                    self.panel_state.playhead_frame = min_frame;
+                }
+                let next_frame = self.panel_state.playhead_frame as u64;
+                if next_frame != prev_frame && scene.timeline.has_stop_marker_at(next_frame) {
+                    self.panel_state.playing = false;
+                }
+            }
+            ctx.request_repaint();
+        }
+
         let mut menu_actions = Vec::new();
         let open_panels = self.workspaces.open_panels();
 
