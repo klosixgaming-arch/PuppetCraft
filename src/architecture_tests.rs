@@ -34,15 +34,9 @@ fn workspace_crates_respect_layer_boundaries() {
         let &crate_layer = layer_map.get(pkg_name.as_str()).unwrap_or_else(|| panic!("crate {pkg_name} missing from LAYERS table"));
 
         for dep in parse_dependencies(&text) {
-            assert!(
-                !FORBIDDEN_BELOW_SHELL.contains(&dep.as_str()),
-                "crate {pkg_name} (L{crate_layer}) must not depend on UI crate {dep}"
-            );
+            assert!(!FORBIDDEN_BELOW_SHELL.contains(&dep.as_str()), "crate {pkg_name} (L{crate_layer}) must not depend on UI crate {dep}");
             if let Some(&dep_layer) = layer_map.get(dep.as_str()) {
-                assert!(
-                    dep_layer < crate_layer,
-                    "crate {pkg_name} (L{crate_layer}) depends on {dep} (L{dep_layer}), violating bottom-up layering"
-                );
+                assert!(dep_layer < crate_layer, "crate {pkg_name} (L{crate_layer}) depends on {dep} (L{dep_layer}), violating bottom-up layering");
             }
         }
     }

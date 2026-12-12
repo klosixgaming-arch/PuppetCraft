@@ -1,3 +1,5 @@
+use std::ops::{Add, Sub};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -15,16 +17,6 @@ impl Vec2 {
     }
 
     #[must_use]
-    pub fn add(self, other: Self) -> Self {
-        Self { x: self.x + other.x, y: self.y + other.y }
-    }
-
-    #[must_use]
-    pub fn sub(self, other: Self) -> Self {
-        Self { x: self.x - other.x, y: self.y - other.y }
-    }
-
-    #[must_use]
     pub fn scale(self, s: f32) -> Self {
         Self { x: self.x * s, y: self.y * s }
     }
@@ -32,6 +24,22 @@ impl Vec2 {
     #[must_use]
     pub fn length(self) -> f32 {
         (self.x * self.x + self.y * self.y).sqrt()
+    }
+}
+
+impl Add for Vec2 {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+
+impl Sub for Vec2 {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self { x: self.x - other.x, y: self.y - other.y }
     }
 }
 
@@ -52,11 +60,11 @@ impl Default for Transform2D {
 impl Transform2D {
     #[must_use]
     pub fn apply_point(self, point: Vec2) -> Vec2 {
-        let local = point.sub(self.anchor);
+        let local = point - self.anchor;
         let scaled = Vec2::new(local.x * self.scale.x, local.y * self.scale.y);
         let (sin, cos) = self.rotation_rad.sin_cos();
         let rotated = Vec2::new(scaled.x * cos - scaled.y * sin, scaled.x * sin + scaled.y * cos);
-        rotated.add(self.position)
+        rotated + self.position
     }
 }
 
@@ -94,12 +102,8 @@ mod tests {
 
     #[test]
     fn transform_moves_and_rotates_point() {
-        let t = Transform2D {
-            position: Vec2::new(10.0, 5.0),
-            rotation_rad: std::f32::consts::FRAC_PI_2,
-            scale: Vec2::new(2.0, 1.0),
-            anchor: Vec2::ZERO,
-        };
+        let t =
+            Transform2D { position: Vec2::new(10.0, 5.0), rotation_rad: std::f32::consts::FRAC_PI_2, scale: Vec2::new(2.0, 1.0), anchor: Vec2::ZERO };
         let out = t.apply_point(Vec2::new(1.0, 0.0));
         assert!((out.x - 10.0).abs() < 1e-4);
         assert!(out.y > 6.5);
