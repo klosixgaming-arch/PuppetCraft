@@ -1,7 +1,4 @@
-pub mod lua_table;
 pub mod psd;
-pub mod puppet_archive;
-pub mod zip_reader;
 
 #[cfg(test)]
 mod tests;
@@ -17,14 +14,6 @@ pub enum ImportError {
     UnsupportedFormat,
     #[error("invalid PSD header or structure: {0}")]
     InvalidPsd(String),
-    #[error("invalid ZIP archive: {0}")]
-    InvalidZip(String),
-    #[error("invalid metadata table: {0}")]
-    InvalidMetadata(String),
-    #[error("archive does not contain a supported layered artwork file")]
-    MissingArtwork,
-    #[error("decompression error: {0}")]
-    Decompress(#[from] std::io::Error),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,25 +23,14 @@ pub struct ImportedPuppet {
     pub warnings: Vec<String>,
 }
 
-/// Auto-detect and import either a layered PSD (`8BPS`) or a ZIP-packaged `.puppet` archive (`PK\x03\x04`).
+/// Auto-detect and import a supported layered artwork file (currently `8BPS` v1 PSD).
 pub fn import_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
-    if bytes.starts_with(b"8BPS") {
-        import_psd_bytes(default_name, bytes)
-    } else if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
-        import_puppet_archive_bytes(default_name, bytes)
-    } else {
-        Err(ImportError::UnsupportedFormat)
-    }
+    if bytes.starts_with(b"8BPS") { import_psd_bytes(default_name, bytes) } else { Err(ImportError::UnsupportedFormat) }
 }
 
-/// Import a layered PSD file and auto-tag its layer hierarchy.
+/// Import a layered PSD file (`8BPS` v1 public specification) and auto-tag its layer hierarchy.
 pub fn import_psd_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
     psd::parse_psd_puppet(default_name, bytes)
-}
-
-/// Import a ZIP-packaged `.puppet` archive (embedded PSD + rigging metadata).
-pub fn import_puppet_archive_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
-    puppet_archive::parse_puppet_archive(default_name, bytes)
 }
 
 /// Strip common independence prefix (`+`) from a layer name and return `(clean_name, independent)`.

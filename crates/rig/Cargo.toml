@@ -10,7 +10,6 @@ rust-version.workspace = true
 
 [dependencies]
 puppetcraft-geom.workspace = true
-flate2.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

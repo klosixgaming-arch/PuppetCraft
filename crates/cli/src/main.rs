@@ -15,9 +15,9 @@ struct Cli {
 enum CliCommand {
     /// List registered engine commands as JSON.
     Commands,
-    /// Import a layered PSD or .puppet archive and print the resulting rig summary as JSON.
+    /// Import a layered PSD artwork file and print the resulting rig summary as JSON.
     Import {
-        /// Path to a `.psd` or `.puppet` file.
+        /// Path to a `.psd` file.
         path: PathBuf,
     },
     /// Start the MCP automation entry point (requires explicit read and write roots).
