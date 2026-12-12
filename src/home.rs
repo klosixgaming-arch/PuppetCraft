@@ -246,7 +246,7 @@ fn recent_project_row(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(0x1B, 0x20, 0x4A));
-        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, theme::ACCENT_BLUE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0_f32, theme::ACCENT_BLUE), egui::StrokeKind::Inside);
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "PC", egui::FontId::proportional(11.0), Color32::from_rgb(0x9B, 0xA8, 0xFF));
         ui.vertical(|ui| {
             ui.label(egui::RichText::new(title).color(theme::TEXT_PRIMARY).size(12.0));
@@ -292,7 +292,7 @@ fn hero_card(ui: &mut egui::Ui, spec: &HeroCardSpec<'_>, mut on_click: impl FnMu
 fn draw_puppet_tile(ui: &mut egui::Ui, card: &StarterPuppetCard, size: Vec2) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter_at(rect);
-    let border = if response.hovered() { Stroke::new(1.5, theme::ACCENT_BLUE) } else { Stroke::new(1.0, theme::BORDER_SUBTLE) };
+    let border = if response.hovered() { Stroke::new(1.5_f32, theme::ACCENT_BLUE) } else { Stroke::new(1.0_f32, theme::BORDER_SUBTLE) };
     painter.rect_filled(rect, CornerRadius::same(3), card.bg);
     painter.rect_stroke(rect, CornerRadius::same(3), border, egui::StrokeKind::Inside);
 

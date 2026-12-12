@@ -119,7 +119,7 @@ impl PuppetCraftApp {
                         let y = resp.rect.max.y + 4.0;
                         ui.painter().line_segment(
                             [Pos2::new(resp.rect.min.x - 2.0, y), Pos2::new(resp.rect.max.x + 2.0, y)],
-                            Stroke::new(2.0, Color32::WHITE),
+                            Stroke::new(2.0_f32, Color32::WHITE),
                         );
                     }
                     if resp.clicked() {

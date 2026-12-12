@@ -35,31 +35,31 @@ pub fn apply_studio_theme(ctx: &egui::Context) {
     visuals.faint_bg_color = BG_SUBHEADER;
     visuals.code_bg_color = BG_INPUT;
     visuals.selection.bg_fill = ACCENT_BLUE;
-    visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    visuals.window_stroke = Stroke::new(1.0, BORDER_SUBTLE);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.window_corner_radius = CornerRadius::same(4);
 
     visuals.widgets.noninteractive.bg_fill = BG_PANEL;
     visuals.widgets.noninteractive.weak_bg_fill = BG_PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
 
     visuals.widgets.inactive.bg_fill = BG_SUBHEADER;
     visuals.widgets.inactive.weak_bg_fill = BG_HEADER;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(3);
 
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x38, 0x38, 0x38);
     visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x32, 0x32, 0x32);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_BLUE);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(3);
 
     visuals.widgets.active.bg_fill = ACCENT_BLUE;
     visuals.widgets.active.weak_bg_fill = ACCENT_BLUE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_BLUE_TEXT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE_TEXT);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(3);
 
     let mut style = (*ctx.style()).clone();
@@ -79,7 +79,7 @@ pub fn apply_studio_theme(ctx: &egui::Context) {
 pub fn dock_style(style: &egui::Style) -> DockStyle {
     let mut dock = DockStyle::from_egui(style);
     dock.dock_area_padding = Some(Margin::same(2));
-    dock.main_surface_border_stroke = Stroke::new(1.0, BORDER_DARK);
+    dock.main_surface_border_stroke = Stroke::new(1.0_f32, BORDER_DARK);
     dock.main_surface_border_rounding = CornerRadius::ZERO;
 
     dock.separator.width = 2.0;
@@ -93,7 +93,7 @@ pub fn dock_style(style: &egui::Style) -> DockStyle {
     dock.tab_bar.corner_radius = CornerRadius::ZERO;
 
     dock.tab.tab_body.bg_fill = BG_PANEL;
-    dock.tab.tab_body.stroke = Stroke::new(1.0, BORDER_DARK);
+    dock.tab.tab_body.stroke = Stroke::new(1.0_f32, BORDER_DARK);
     dock.tab.tab_body.inner_margin = Margin::same(0);
 
     dock.tab.active.bg_fill = BG_PANEL;
@@ -123,7 +123,7 @@ pub fn pill_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(
         egui::Button::new(egui::RichText::new(label).color(TEXT_PRIMARY).size(12.0))
             .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0, BORDER_PILL))
+            .stroke(Stroke::new(1.0_f32, BORDER_PILL))
             .corner_radius(CornerRadius::same(14))
             .min_size(egui::vec2(110.0, 26.0)),
     )

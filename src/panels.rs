@@ -232,7 +232,7 @@ impl StudioTabViewer<'_> {
                     let resp = ui.add(egui::Label::new(egui::RichText::new(label).color(color).size(12.0)).sense(egui::Sense::click()));
                     if active {
                         let y = resp.rect.max.y + 2.0;
-                        ui.painter().line_segment([Pos2::new(resp.rect.min.x, y), Pos2::new(resp.rect.max.x, y)], Stroke::new(2.0, Color32::WHITE));
+                        ui.painter().line_segment([Pos2::new(resp.rect.min.x, y), Pos2::new(resp.rect.max.x, y)], Stroke::new(2.0_f32, Color32::WHITE));
                     }
                     if resp.clicked() {
                         self.state.controls_sub_tab = tab;
@@ -299,8 +299,9 @@ impl StudioTabViewer<'_> {
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
             let _ = ui.allocate_rect(rect, egui::Sense::hover());
-            draw_checkerboard(ui.painter_at(rect), rect);
-            draw_clean_room_puppet(ui.painter_at(rect), rect.center(), rect.height().min(rect.width()) * 0.36, self.pose, self.viseme);
+            let painter = ui.painter_at(rect);
+            draw_checkerboard(&painter, rect);
+            draw_clean_room_puppet(&painter, rect.center(), rect.height().min(rect.width()) * 0.36, self.pose, self.viseme);
         });
     }
 
@@ -375,13 +376,13 @@ impl StudioTabViewer<'_> {
             painter.rect_filled(pond, CornerRadius::same(18), Color32::from_rgb(0x5B, 0x82, 0xA4));
 
             draw_clean_room_puppet(
-                painter,
+                &painter,
                 Pos2::new(stage_rect.center().x + stage_w * 0.06, stage_rect.center().y + stage_h * 0.04),
                 stage_h * 0.36,
                 self.pose,
                 self.viseme,
             );
-            painter.rect_stroke(stage_rect, CornerRadius::ZERO, Stroke::new(1.0, theme::BORDER_SUBTLE), egui::StrokeKind::Inside);
+            painter.rect_stroke(stage_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::BORDER_SUBTLE), egui::StrokeKind::Inside);
         });
     }
 
@@ -427,7 +428,7 @@ impl StudioTabViewer<'_> {
             for tick in 0..=12 {
                 let frac = tick as f32 / 12.0;
                 let x = rect.min.x + frac * rect.width();
-                painter.line_segment([Pos2::new(x, ruler_rect.min.y + 14.0), Pos2::new(x, ruler_rect.max.y)], Stroke::new(1.0, theme::BORDER_SUBTLE));
+                painter.line_segment([Pos2::new(x, ruler_rect.min.y + 14.0), Pos2::new(x, ruler_rect.max.y)], Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
                 painter.text(
                     Pos2::new(x + 3.0, ruler_rect.min.y + 6.0),
                     egui::Align2::LEFT_TOP,
@@ -453,7 +454,7 @@ impl StudioTabViewer<'_> {
                 }
             }
             let playhead_x = rect.min.x + (self.state.playhead_frame / total_frames).clamp(0.0, 1.0) * rect.width();
-            painter.line_segment([Pos2::new(playhead_x, rect.min.y), Pos2::new(playhead_x, rect.max.y)], Stroke::new(1.5, theme::ACCENT_BLUE));
+            painter.line_segment([Pos2::new(playhead_x, rect.min.y), Pos2::new(playhead_x, rect.max.y)], Stroke::new(1.5_f32, theme::ACCENT_BLUE));
             painter.rect_filled(
                 Rect::from_center_size(Pos2::new(playhead_x, rect.min.y + 6.0), Vec2::new(10.0, 10.0)),
                 CornerRadius::same(2),
@@ -470,7 +471,7 @@ impl StudioTabViewer<'_> {
                         .add(
                             egui::Button::new(egui::RichText::new("Calibrate").color(theme::TEXT_PRIMARY).size(11.5))
                                 .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0, theme::BORDER_PILL))
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_PILL))
                                 .corner_radius(CornerRadius::same(12)),
                         )
                         .clicked()
@@ -618,7 +619,7 @@ fn draw_layer_tree(ui: &mut egui::Ui, layer: &PuppetLayer, depth: usize) {
     }
 }
 
-fn draw_checkerboard(painter: egui::Painter, rect: Rect) {
+fn draw_checkerboard(painter: &egui::Painter, rect: Rect) {
     let cell = 12.0;
     let light = Color32::from_rgb(0x4A, 0x4A, 0x4E);
     let dark = Color32::from_rgb(0x3C, 0x3C, 0x40);
@@ -633,18 +634,18 @@ fn draw_checkerboard(painter: egui::Painter, rect: Rect) {
     }
 }
 
-fn draw_clean_room_puppet(painter: egui::Painter, center: Pos2, scale: f32, pose: &FacePose, viseme: Viseme) {
+fn draw_clean_room_puppet(painter: &egui::Painter, center: Pos2, scale: f32, pose: &FacePose, viseme: Viseme) {
     let head_center = Pos2::new(center.x + pose.head_offset.x * 20.0, center.y - scale * 0.32 + pose.head_offset.y * 20.0);
     let torso_rect = Rect::from_center_size(Pos2::new(center.x, center.y + scale * 0.45), Vec2::new(scale * 0.9, scale * 0.95));
 
     // Torso
     painter.rect_filled(torso_rect, CornerRadius::same(18), Color32::from_rgb(0x74, 0xB8, 0x44));
-    painter.rect_stroke(torso_rect, CornerRadius::same(18), Stroke::new(2.0, Color32::from_rgb(0x1E, 0x24, 0x1A)), egui::StrokeKind::Inside);
+    painter.rect_stroke(torso_rect, CornerRadius::same(18), Stroke::new(2.0_f32, Color32::from_rgb(0x1E, 0x24, 0x1A)), egui::StrokeKind::Inside);
 
     // Head
     let head_r = scale * 0.44;
     painter.circle_filled(head_center, head_r, Color32::from_rgb(0x9A, 0x5B, 0x36));
-    painter.circle_stroke(head_center, head_r, Stroke::new(2.0, Color32::from_rgb(0x2B, 0x19, 0x10)));
+    painter.circle_stroke(head_center, head_r, Stroke::new(2.0_f32, Color32::from_rgb(0x2B, 0x19, 0x10)));
 
     // Eyes
     let eye_y = head_center.y - head_r * 0.1;
