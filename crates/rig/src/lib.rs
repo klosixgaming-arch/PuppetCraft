@@ -1,4 +1,6 @@
-use puppetcraft_geom::{Transform2D, Vec2};
+pub mod import;
+
+use puppetcraft_geom::{Rect, Transform2D, Vec2};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -8,14 +10,32 @@ pub enum PartTag {
     RightEyebrow,
     LeftEye,
     RightEye,
+    LeftEyeRange,
+    RightEyeRange,
     LeftPupil,
     RightPupil,
     LeftBlink,
     RightBlink,
     Mouth,
+    NeutralMouth,
     Torso,
     LeftArm,
     RightArm,
+    LeftElbow,
+    RightElbow,
+    LeftWrist,
+    RightWrist,
+    LeftLeg,
+    RightLeg,
+    LeftKnee,
+    RightKnee,
+    LeftAnkle,
+    RightAnkle,
+    LeftHeel,
+    RightHeel,
+    LeftToe,
+    RightToe,
+    Draggable,
     Custom,
 }
 
@@ -24,6 +44,53 @@ pub struct RigPin {
     pub name: String,
     pub position: Vec2,
     pub fixed: bool,
+    #[serde(default)]
+    pub draggable: bool,
+    #[serde(default)]
+    pub tags: Vec<PartTag>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WarpMode {
+    #[default]
+    Contour,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MeshOptions {
+    pub warp_mode: WarpMode,
+    pub expansion: f32,
+    pub causeway_width: f32,
+    pub min_triangle_area_hint: f32,
+}
+
+impl Default for MeshOptions {
+    fn default() -> Self {
+        Self { warp_mode: WarpMode::Contour, expansion: 0.0, causeway_width: 1.0, min_triangle_area_hint: 4.0 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerDef {
+    pub id: String,
+    pub name: String,
+    pub key: Option<String>,
+    pub latch: bool,
+    pub target_layer_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwapSet {
+    pub id: String,
+    pub name: String,
+    pub default_trigger_id: Option<String>,
+    pub allow_multiple_latches: bool,
+    pub triggers: Vec<TriggerDef>,
+}
+
+fn default_opacity() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +98,12 @@ pub struct PuppetLayer {
     pub id: String,
     pub name: String,
     pub visible: bool,
+    #[serde(default)]
+    pub independent: bool,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub bounds: Option<Rect>,
     pub transform: Transform2D,
     pub tags: Vec<PartTag>,
     pub pins: Vec<RigPin>,
@@ -44,6 +117,9 @@ impl PuppetLayer {
             id: id.into(),
             name: name.into(),
             visible: true,
+            independent: false,
+            opacity: 1.0,
+            bounds: None,
             transform: Transform2D::default(),
             tags: Vec::new(),
             pins: Vec::new(),
@@ -55,12 +131,29 @@ impl PuppetLayer {
     pub fn layer_count(&self) -> usize {
         1 + self.children.iter().map(Self::layer_count).sum::<usize>()
     }
+
+    #[must_use]
+    pub fn pin_count(&self) -> usize {
+        self.pins.len() + self.children.iter().map(Self::pin_count).sum::<usize>()
+    }
+
+    pub fn add_tag(&mut self, tag: PartTag) {
+        if !self.tags.contains(&tag) {
+            self.tags.push(tag);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Puppet {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub canvas_size: Option<Vec2>,
+    #[serde(default)]
+    pub mesh_options: MeshOptions,
+    #[serde(default)]
+    pub swap_sets: Vec<SwapSet>,
     pub root: PuppetLayer,
 }
 
@@ -77,7 +170,14 @@ impl Puppet {
         let mut root = PuppetLayer::new("root", "Puppet Root");
         root.children.push(head);
 
-        Self { id: "starter-puppet".to_owned(), name: name.into(), root }
+        Self {
+            id: "starter-puppet".to_owned(),
+            name: name.into(),
+            canvas_size: None,
+            mesh_options: MeshOptions::default(),
+            swap_sets: Vec::new(),
+            root,
+        }
     }
 }
 
