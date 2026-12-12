@@ -236,6 +236,20 @@ impl eframe::App for PuppetCraftApp {
         }
 
         if !ctx.wants_keyboard_input() {
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+            let (left_held, right_held) = ctx.input(|i| (i.key_down(egui::Key::ArrowLeft), i.key_down(egui::Key::ArrowRight)));
+            let dir = match (left_held, right_held) {
+                (true, false) => -1.0_f32,
+                (false, true) => 1.0_f32,
+                _ => 0.0_f32,
+            };
+            self.panel_state.walk_dir = dir;
+            if dir.abs() > 0.0 {
+                self.panel_state.walk_time += dt;
+                self.panel_state.walk_x = (self.panel_state.walk_x + dir * dt * 110.0).clamp(-260.0, 260.0);
+                ctx.request_repaint();
+            }
+
             if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
                 if let Some(puppet) = scene.puppets.first() {
                     let swap_sets = &puppet.swap_sets;
@@ -363,8 +377,8 @@ impl eframe::App for PuppetCraftApp {
                     let mut viewer = StudioTabViewer {
                         workspace,
                         session: &mut self.session,
-                        pose: &self.pose,
-                        viseme: self.viseme,
+                        pose: &mut self.pose,
+                        viseme: &mut self.viseme,
                         state: &mut self.panel_state,
                     };
                     DockArea::new(dock_state).style(dock_style).show_inside(ui, &mut viewer);
