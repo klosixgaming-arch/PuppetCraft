@@ -3,8 +3,9 @@ use egui_dock::TabViewer;
 use puppetcraft_capture::FacePose;
 use puppetcraft_doc::{MarkerKind, TrackKind};
 use puppetcraft_engine::Session;
+use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
-use puppetcraft_rig::{PuppetLayer, TriggerDef, TriggerRuntime};
+use puppetcraft_rig::{BreathingParams, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, solve_two_bone_ik};
 
 use crate::theme;
 use crate::workspace::{PanelId, WorkspaceKind};
@@ -48,6 +49,7 @@ pub struct PanelState {
     pub mic_enabled: bool,
     pub controls_generated: bool,
     pub trigger_runtime: TriggerRuntime,
+    pub dragger_target: Option<GeomVec2>,
     pub track_behaviors: Vec<(&'static str, bool, bool)>,
     pub status_message: Option<String>,
 }
@@ -76,6 +78,7 @@ impl Default for PanelState {
             mic_enabled: true,
             controls_generated: false,
             trigger_runtime: TriggerRuntime::new(),
+            dragger_target: None,
             track_behaviors: vec![
                 ("Dragger", true, true),
                 ("Eye Gaze", true, false),
@@ -433,10 +436,60 @@ impl StudioTabViewer<'_> {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
-            let _ = ui.allocate_rect(rect, egui::Sense::hover());
+            let resp = ui.allocate_rect(rect, egui::Sense::click());
             let painter = ui.painter_at(rect);
+            let scale = rect.height().min(rect.width()) * 0.36;
             draw_checkerboard(&painter, rect);
-            draw_clean_room_puppet(&painter, rect.center(), rect.height().min(rect.width()) * 0.36, self.pose, self.viseme);
+            draw_clean_room_puppet(
+                &painter,
+                &PuppetDrawParams {
+                    center: rect.center(),
+                    scale,
+                    pose: self.pose,
+                    viseme: self.viseme,
+                    dragger: None,
+                    stretchiness: 0.0,
+                    time_sec: 0.0,
+                },
+            );
+
+            if resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    if matches!(self.state.active_rig_tool, RigTool::Pin | RigTool::Handle | RigTool::Dangle) {
+                        let norm = GeomVec2::new((pos.x - rect.center().x) / scale.max(1.0), (pos.y - rect.center().y) / scale.max(1.0));
+                        if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                            if let Some(p) = scene.puppets.first_mut() {
+                                let idx = p.root.pins.len() + 1;
+                                let (prefix, fixed, draggable) = match self.state.active_rig_tool {
+                                    RigTool::Pin => ("Pin", true, false),
+                                    RigTool::Handle => ("Handle", false, true),
+                                    RigTool::Dangle => ("Dangle", false, false),
+                                    _ => ("Pin", true, false),
+                                };
+                                p.root.pins.push(RigPin { name: format!("{prefix} {idx}"), position: norm, fixed, draggable, tags: Vec::new() });
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
+                if let Some(p) = scene.puppets.first() {
+                    for pin in &p.root.pins {
+                        let screen_pos = Pos2::new(rect.center().x + pin.position.x * scale, rect.center().y + pin.position.y * scale);
+                        let pin_color = if pin.fixed { Color32::from_rgb(0xE8, 0xB8, 0x38) } else { theme::ACCENT_BLUE_TEXT };
+                        painter.circle_filled(screen_pos, 5.5, pin_color);
+                        painter.circle_stroke(screen_pos, 5.5, Stroke::new(1.5_f32, Color32::WHITE));
+                        painter.text(
+                            Pos2::new(screen_pos.x + 8.0, screen_pos.y - 6.0),
+                            egui::Align2::LEFT_CENTER,
+                            &pin.name,
+                            egui::FontId::proportional(10.0),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+            }
         });
     }
 
@@ -489,7 +542,7 @@ impl StudioTabViewer<'_> {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
             let avail = ui.available_rect_before_wrap();
-            let _ = ui.allocate_rect(avail, egui::Sense::hover());
+            let stage_resp = ui.allocate_rect(avail, egui::Sense::click_and_drag());
             let aspect = 16.0 / 9.0;
             let mut stage_w = (avail.width() - 24.0).max(120.0);
             let mut stage_h = stage_w / aspect;
@@ -498,6 +551,17 @@ impl StudioTabViewer<'_> {
                 stage_w = stage_h * aspect;
             }
             let stage_rect = Rect::from_center_size(avail.center(), Vec2::new(stage_w, stage_h));
+            let puppet_center = Pos2::new(stage_rect.center().x + stage_w * 0.06, stage_rect.center().y + stage_h * 0.04);
+            let puppet_scale = stage_h * 0.36;
+
+            if stage_resp.dragged() {
+                if let Some(pointer) = stage_resp.interact_pointer_pos() {
+                    self.state.dragger_target = Some(GeomVec2::new(pointer.x - puppet_center.x, pointer.y - puppet_center.y));
+                }
+            } else if stage_resp.double_clicked() {
+                self.state.dragger_target = None;
+            }
+
             let painter = ui.painter_at(stage_rect);
 
             // Clean-room painted backdrop (sky, hills, water)
@@ -511,12 +575,19 @@ impl StudioTabViewer<'_> {
             painter.rect_filled(pond, CornerRadius::same(18), Color32::from_rgb(0x5B, 0x82, 0xA4));
 
             let evaluated = self.session.document.evaluate(self.state.playhead_frame as u64, *self.pose, self.viseme);
+            let time_sec = self.state.playhead_frame / 24.0;
+            let stretch = (self.state.stretchiness / 100.0).clamp(0.0, 1.0);
             draw_clean_room_puppet(
                 &painter,
-                Pos2::new(stage_rect.center().x + stage_w * 0.06, stage_rect.center().y + stage_h * 0.04),
-                stage_h * 0.36,
-                &evaluated.pose,
-                evaluated.viseme,
+                &PuppetDrawParams {
+                    center: puppet_center,
+                    scale: puppet_scale,
+                    pose: &evaluated.pose,
+                    viseme: evaluated.viseme,
+                    dragger: self.state.dragger_target,
+                    stretchiness: stretch,
+                    time_sec,
+                },
             );
             painter.rect_stroke(stage_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::BORDER_SUBTLE), egui::StrokeKind::Inside);
         });
@@ -820,9 +891,39 @@ fn draw_checkerboard(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-fn draw_clean_room_puppet(painter: &egui::Painter, center: Pos2, scale: f32, pose: &FacePose, viseme: Viseme) {
-    let head_center = Pos2::new(center.x + pose.head_offset.x * 20.0, center.y - scale * 0.32 + pose.head_offset.y * 20.0);
-    let torso_rect = Rect::from_center_size(Pos2::new(center.x, center.y + scale * 0.45), Vec2::new(scale * 0.9, scale * 0.95));
+struct PuppetDrawParams<'a> {
+    center: Pos2,
+    scale: f32,
+    pose: &'a FacePose,
+    viseme: Viseme,
+    dragger: Option<GeomVec2>,
+    stretchiness: f32,
+    time_sec: f32,
+}
+
+fn draw_clean_room_puppet(painter: &egui::Painter, p: &PuppetDrawParams<'_>) {
+    let center = p.center;
+    let scale = p.scale;
+    let pose = p.pose;
+    let viseme = p.viseme;
+    let (breath_scale, breath_dy) = BreathingParams::default().sample(p.time_sec);
+    let head_center = Pos2::new(center.x + pose.head_offset.x * 20.0, center.y - scale * 0.32 + pose.head_offset.y * 20.0 + breath_dy * 0.5);
+    let torso_rect = Rect::from_center_size(
+        Pos2::new(center.x, center.y + scale * 0.45 + breath_dy),
+        Vec2::new(scale * 0.9 * breath_scale, scale * 0.95 * breath_scale),
+    );
+
+    // Articulated 2-bone IK arm driven by stage Dragger
+    let shoulder = GeomVec2::new(torso_rect.max.x - 4.0, torso_rect.min.y + scale * 0.14);
+    let target = match p.dragger {
+        Some(rel) => GeomVec2::new(center.x + rel.x, center.y + rel.y),
+        None => GeomVec2::new(shoulder.x + scale * 0.45, shoulder.y + scale * 0.55),
+    };
+    let ik = solve_two_bone_ik(shoulder, target, scale * 0.42, scale * 0.4, 1.0, p.stretchiness);
+    let arm_stroke = Stroke::new((scale * 0.12).max(4.0), Color32::from_rgb(0x74, 0xB8, 0x44));
+    painter.line_segment([Pos2::new(shoulder.x, shoulder.y), Pos2::new(ik.joint.x, ik.joint.y)], arm_stroke);
+    painter.line_segment([Pos2::new(ik.joint.x, ik.joint.y), Pos2::new(ik.end.x, ik.end.y)], arm_stroke);
+    painter.circle_filled(Pos2::new(ik.end.x, ik.end.y), (scale * 0.08).max(4.0), Color32::from_rgb(0x9A, 0x5B, 0x36));
 
     // Torso
     painter.rect_filled(torso_rect, CornerRadius::same(18), Color32::from_rgb(0x74, 0xB8, 0x44));
