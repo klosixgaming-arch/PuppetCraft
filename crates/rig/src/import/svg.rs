@@ -59,9 +59,8 @@ pub fn parse_svg_puppet(default_name: &str, bytes: &[u8]) -> Result<ImportedPupp
             }
             let self_closing = raw_tag.ends_with('/');
             counter += 1;
-            let raw_name = extract_attr(raw_tag, "inkscape:label")
-                .or_else(|| extract_attr(raw_tag, "id"))
-                .unwrap_or_else(|| format!("Group {counter}"));
+            let raw_name =
+                extract_attr(raw_tag, "inkscape:label").or_else(|| extract_attr(raw_tag, "id")).unwrap_or_else(|| format!("Group {counter}"));
             let (clean_name, independent) = strip_independence_prefix(&raw_name);
             let mut layer = PuppetLayer::new(format!("{}-{counter}", slugify_id(clean_name)), clean_name);
             layer.independent = independent;
