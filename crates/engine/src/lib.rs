@@ -116,7 +116,11 @@ impl Session {
                 label: "Compute Lip Sync Take".to_owned(),
                 description: "Analyze a WAV or AIFF audio file and append a Lip Sync viseme take.".to_owned(),
             },
-            CommandSpec { id: "scene.new".to_owned(), label: "New Scene".to_owned(), description: "Add a new empty scene and switch to it.".to_owned() },
+            CommandSpec {
+                id: "scene.new".to_owned(),
+                label: "New Scene".to_owned(),
+                description: "Add a new empty scene and switch to it.".to_owned(),
+            },
             CommandSpec {
                 id: "scene.snapshot".to_owned(),
                 label: "Take Snapshot".to_owned(),
