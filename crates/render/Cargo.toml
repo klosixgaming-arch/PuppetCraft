@@ -1,6 +1,6 @@
 [package]
 name = "puppetcraft-render"
-description = "CPU oracle renderer for PuppetCraft stages and puppets"
+description = "CPU oracle renderer and deterministic PNG encoder for PuppetCraft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,11 +10,12 @@ rust-version.workspace = true
 
 [dependencies]
 puppetcraft-geom.workspace = true
+puppetcraft-lipsync.workspace = true
+puppetcraft-rig.workspace = true
 puppetcraft-doc.workspace = true
 
 [dev-dependencies]
 puppetcraft-capture.workspace = true
-puppetcraft-lipsync.workspace = true
 
 [lints]
 workspace = true

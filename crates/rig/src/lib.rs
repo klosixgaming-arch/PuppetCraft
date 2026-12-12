@@ -1,6 +1,10 @@
+pub mod ik;
 pub mod import;
+pub mod physics;
 pub mod triggers;
 
+pub use ik::{IkSolution, solve_two_bone_ik};
+pub use physics::{BreathingParams, DangleSpring};
 use puppetcraft_geom::{Rect, Transform2D, Vec2};
 use serde::{Deserialize, Serialize};
 pub use triggers::TriggerRuntime;
