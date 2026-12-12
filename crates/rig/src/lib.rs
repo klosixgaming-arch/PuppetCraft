@@ -1,7 +1,9 @@
 pub mod import;
+pub mod triggers;
 
 use puppetcraft_geom::{Rect, Transform2D, Vec2};
 use serde::{Deserialize, Serialize};
+pub use triggers::TriggerRuntime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PartTag {
@@ -170,12 +172,49 @@ impl Puppet {
         let mut root = PuppetLayer::new("root", "Puppet Root");
         root.children.push(head);
 
+        let default_swap_set = SwapSet {
+            id: "swap-expressions".to_owned(),
+            name: "Expressions".to_owned(),
+            default_trigger_id: Some("trig-neutral".to_owned()),
+            allow_multiple_latches: false,
+            triggers: vec![
+                TriggerDef {
+                    id: "trig-neutral".to_owned(),
+                    name: "Neutral".to_owned(),
+                    key: None,
+                    latch: false,
+                    target_layer_ids: vec!["mouth".to_owned()],
+                },
+                TriggerDef {
+                    id: "trig-happy".to_owned(),
+                    name: "Happy".to_owned(),
+                    key: Some("1".to_owned()),
+                    latch: true,
+                    target_layer_ids: vec!["mouth-happy".to_owned()],
+                },
+                TriggerDef {
+                    id: "trig-surprised".to_owned(),
+                    name: "Surprised".to_owned(),
+                    key: Some("2".to_owned()),
+                    latch: false,
+                    target_layer_ids: vec!["mouth-surprised".to_owned()],
+                },
+                TriggerDef {
+                    id: "trig-wave".to_owned(),
+                    name: "Wave".to_owned(),
+                    key: Some("3".to_owned()),
+                    latch: true,
+                    target_layer_ids: vec!["arm-wave".to_owned()],
+                },
+            ],
+        };
+
         Self {
             id: "starter-puppet".to_owned(),
             name: name.into(),
             canvas_size: None,
             mesh_options: MeshOptions::default(),
-            swap_sets: Vec::new(),
+            swap_sets: vec![default_swap_set],
             root,
         }
     }

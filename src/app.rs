@@ -158,6 +158,26 @@ impl eframe::App for PuppetCraftApp {
             self.theme_applied = true;
         }
 
+        if !ctx.wants_keyboard_input() {
+            if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
+                if let Some(puppet) = scene.puppets.first() {
+                    let swap_sets = &puppet.swap_sets;
+                    ctx.input(|input| {
+                        for event in &input.events {
+                            if let egui::Event::Key { key, pressed, repeat: false, .. } = event {
+                                let name = key.name();
+                                if *pressed {
+                                    self.panel_state.trigger_runtime.press_key(swap_sets, name);
+                                } else {
+                                    self.panel_state.trigger_runtime.release_key(swap_sets, name);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
         if self.panel_state.playing {
             let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
             if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
