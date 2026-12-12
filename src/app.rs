@@ -163,12 +163,8 @@ impl eframe::App for PuppetCraftApp {
             if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
                 let prev_frame = self.panel_state.playhead_frame as u64;
                 self.panel_state.playhead_frame += dt * scene.fps;
-                let max_frame = if scene.timeline.work_area.enabled {
-                    scene.timeline.work_area.end_frame
-                } else {
-                    scene.timeline.duration_frames
-                }
-                .max(1) as f32;
+                let max_frame =
+                    if scene.timeline.work_area.enabled { scene.timeline.work_area.end_frame } else { scene.timeline.duration_frames }.max(1) as f32;
                 let min_frame = if scene.timeline.work_area.enabled { scene.timeline.work_area.start_frame as f32 } else { 0.0 };
                 if self.panel_state.playhead_frame >= max_frame {
                     self.panel_state.playhead_frame = min_frame;
