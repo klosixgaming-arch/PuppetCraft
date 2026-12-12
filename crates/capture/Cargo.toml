@@ -1,0 +1,16 @@
+[package]
+name = "puppetcraft-capture"
+description = "Face and pose tracking input abstraction for PuppetCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+puppetcraft-geom.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

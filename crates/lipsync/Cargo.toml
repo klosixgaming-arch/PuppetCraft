@@ -1,0 +1,15 @@
+[package]
+name = "puppetcraft-lipsync"
+description = "Real-time audio viseme classification and mouth-shape mapping for PuppetCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

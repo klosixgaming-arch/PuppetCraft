@@ -1,0 +1,13 @@
+#!/bin/sh
+# PuppetCraft pre-push guard:
+#  * `main` changes only through pull requests: pushing directly to remote `main` is refused.
+#    (The one-time first publish of `main` sets PUPPETCRAFT_FIRST_PUBLISH=1.)
+zero=0000000000000000000000000000000000000000
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "$PUPPETCRAFT_FIRST_PUBLISH" != "1" ]; then
+    echo "PuppetCraft: push blocked - main changes only through pull requests. Push a topic branch and open a PR." >&2
+    exit 1
+  fi
+done
+exit 0

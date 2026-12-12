@@ -1,0 +1,19 @@
+# build output
+/target/
+/dist/
+/shots/
+/frames/
+*.puppetcraft.tmp
+
+# editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# local agent scratch and worktrees
+/.worktrees/
+/.claude/
+/.cursor/
+__pycache__/
