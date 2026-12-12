@@ -52,6 +52,10 @@ pub struct PuppetCraftApp {
     menu_settings: MenuSettings,
     panel_state: PanelState,
     path_dialog: Option<(PathDialogKind, String)>,
+    show_shortcuts: bool,
+    shortcuts_filter: String,
+    show_preferences: bool,
+    ui_scale: f32,
     show_about: bool,
     theme_applied: bool,
 }
@@ -66,6 +70,10 @@ impl Default for PuppetCraftApp {
             menu_settings: MenuSettings::default(),
             panel_state: PanelState::default(),
             path_dialog: None,
+            show_shortcuts: false,
+            shortcuts_filter: String::new(),
+            show_preferences: false,
+            ui_scale: 1.0,
             show_about: false,
             theme_applied: false,
         }
@@ -125,6 +133,12 @@ impl PuppetCraftApp {
                 }
                 MenuAction::TogglePanel(panel) => {
                     self.workspaces.toggle_panel(panel);
+                }
+                MenuAction::ShowShortcuts => {
+                    self.show_shortcuts = true;
+                }
+                MenuAction::ShowPreferences => {
+                    self.show_preferences = true;
                 }
                 MenuAction::ShowAbout => {
                     self.show_about = true;
@@ -267,6 +281,45 @@ impl eframe::App for PuppetCraftApp {
         let mut menu_actions = Vec::new();
         let open_panels = self.workspaces.open_panels();
 
+        if !ctx.wants_keyboard_input() {
+            ctx.input(|i| {
+                let ctrl = i.modifiers.command;
+                let shift = i.modifiers.shift;
+                let alt = i.modifiers.alt;
+                if ctrl && shift && i.key_pressed(egui::Key::Z) {
+                    menu_actions.push(MenuAction::Redo);
+                } else if ctrl && i.key_pressed(egui::Key::Z) {
+                    menu_actions.push(MenuAction::Undo);
+                } else if ctrl && i.key_pressed(egui::Key::S) {
+                    menu_actions.push(MenuAction::SaveProjectDialog);
+                } else if ctrl && i.key_pressed(egui::Key::O) {
+                    menu_actions.push(MenuAction::OpenProjectDialog);
+                } else if ctrl && i.key_pressed(egui::Key::I) {
+                    menu_actions.push(MenuAction::ImportPuppetDialog);
+                } else if ctrl && i.key_pressed(egui::Key::N) {
+                    menu_actions.push(MenuAction::NewScene);
+                } else if ctrl && i.key_pressed(egui::Key::K) {
+                    menu_actions.push(MenuAction::ShowPreferences);
+                } else if i.key_pressed(egui::Key::F1) {
+                    menu_actions.push(MenuAction::ShowShortcuts);
+                } else if shift && i.key_pressed(egui::Key::F6) {
+                    menu_actions.push(MenuAction::TakeSnapshotDialog);
+                } else if alt && shift && i.key_pressed(egui::Key::Num1) {
+                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Home));
+                } else if alt && shift && i.key_pressed(egui::Key::Num2) {
+                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Rig));
+                } else if alt && shift && i.key_pressed(egui::Key::Num3) {
+                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Record));
+                } else if alt && shift && i.key_pressed(egui::Key::Num4) {
+                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Stream));
+                } else if i.key_pressed(egui::Key::Space) {
+                    self.panel_state.playing = !self.panel_state.playing;
+                } else if i.key_pressed(egui::Key::Home) {
+                    self.panel_state.playhead_frame = 0.0;
+                }
+            });
+        }
+
         egui::TopBottomPanel::top("top_menu_bar").frame(egui::Frame::NONE.fill(theme::BG_SUBHEADER).inner_margin(Margin::symmetric(6, 2))).show(
             ctx,
             |ui| {
@@ -347,6 +400,73 @@ impl eframe::App for PuppetCraftApp {
             if keep_open {
                 self.path_dialog = Some((kind, path));
             }
+        }
+
+        if self.show_shortcuts {
+            let mut open = self.show_shortcuts;
+            egui::Window::new("Keyboard Shortcuts").open(&mut open).default_width(440.0).show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.shortcuts_filter).hint_text("Filter shortcuts...").desired_width(f32::INFINITY));
+                ui.add_space(6.0);
+                let filter = self.shortcuts_filter.to_ascii_lowercase();
+                let entries = [
+                    ("Play / Pause", "Space"),
+                    ("Jump to Start", "Home"),
+                    ("Undo", "Ctrl+Z"),
+                    ("Redo", "Ctrl+Shift+Z"),
+                    ("Open Project", "Ctrl+O"),
+                    ("Save Project", "Ctrl+S"),
+                    ("Import Artwork (PSD / SVG)", "Ctrl+I"),
+                    ("New Scene", "Ctrl+N"),
+                    ("Take Snapshot (PNG)", "Shift+F6"),
+                    ("Workspace: Home", "Alt+Shift+1"),
+                    ("Workspace: Rig", "Alt+Shift+2"),
+                    ("Workspace: Record", "Alt+Shift+3"),
+                    ("Workspace: Stream", "Alt+Shift+4"),
+                    ("Preferences", "Ctrl+K"),
+                    ("Keyboard Shortcuts", "F1"),
+                    ("Puppet Triggers", "1 / 2 / 3"),
+                ];
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                    for (action, keys) in entries {
+                        if !filter.is_empty() && !action.to_ascii_lowercase().contains(&filter) && !keys.to_ascii_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(action).color(theme::TEXT_PRIMARY).size(12.0));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(keys).color(theme::ACCENT_BLUE_TEXT).monospace().size(11.5));
+                            });
+                        });
+                    }
+                });
+            });
+            self.show_shortcuts = open;
+        }
+
+        if self.show_preferences {
+            let mut open = self.show_preferences;
+            egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false).default_width(360.0).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Interface Scale:");
+                    if ui.add(egui::Slider::new(&mut self.ui_scale, 0.8..=1.6).step_by(0.05)).changed() {
+                        ctx.set_zoom_factor(self.ui_scale);
+                    }
+                });
+                if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                    ui.horizontal(|ui| {
+                        ui.label("Scene Frame Rate (FPS):");
+                        ui.add(egui::DragValue::new(&mut scene.fps).range(12.0..=60.0).speed(1.0));
+                    });
+                }
+                ui.checkbox(&mut self.menu_settings.snap_to_frames, "Snap Timeline to Frames");
+                ui.checkbox(&mut self.menu_settings.countdown_before_recording, "Countdown Before Recording");
+                ui.add_space(8.0);
+                if ui.button("Reset UI Scale").clicked() {
+                    self.ui_scale = 1.0;
+                    ctx.set_zoom_factor(1.0);
+                }
+            });
+            self.show_preferences = open;
         }
 
         if self.show_about {
