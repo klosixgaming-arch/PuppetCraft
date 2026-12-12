@@ -84,7 +84,7 @@ impl Session {
             CommandSpec {
                 id: "puppet.import".to_owned(),
                 label: "Import Puppet".to_owned(),
-                description: "Import a layered PSD or .puppet archive into the active scene.".to_owned(),
+                description: "Import a layered PSD artwork file into the active scene.".to_owned(),
             },
             CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
             CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
