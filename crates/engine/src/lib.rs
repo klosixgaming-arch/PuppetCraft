@@ -132,6 +132,7 @@ impl Session {
                         height: 720,
                         fps: 30.0,
                         puppets: Vec::new(),
+                        timeline: puppetcraft_doc::Timeline::default(),
                     });
                     self.document.active_scene = 0;
                 }
