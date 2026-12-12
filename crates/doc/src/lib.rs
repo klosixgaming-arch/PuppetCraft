@@ -1,7 +1,10 @@
+pub mod timeline;
+
 use puppetcraft_capture::FacePose;
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::Puppet;
 use serde::{Deserialize, Serialize};
+pub use timeline::{MarkerKind, Take, TakePayload, Timeline, TimelineMarker, TrackKind, WorkArea};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
@@ -11,6 +14,7 @@ pub struct Scene {
     pub height: u32,
     pub fps: f32,
     pub puppets: Vec<Puppet>,
+    pub timeline: Timeline,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +30,8 @@ pub struct EvaluatedFrame {
     pub frame_index: u64,
     pub pose: FacePose,
     pub viseme: Viseme,
+    pub active_triggers: Vec<String>,
+    pub hit_stop_marker: bool,
 }
 
 impl Document {
@@ -36,15 +42,31 @@ impl Document {
             name: "Stage 1".to_owned(),
             width: 1280,
             height: 720,
-            fps: 30.0,
+            fps: 24.0,
             puppets: vec![Puppet::starter("Starter Puppet")],
+            timeline: Timeline::sample(),
         };
         Self { title: "Untitled PuppetCraft Project".to_owned(), scenes: vec![scene], active_scene: 0 }
     }
 
     #[must_use]
-    pub fn evaluate(&self, frame_index: u64, pose: FacePose, viseme: Viseme) -> EvaluatedFrame {
-        EvaluatedFrame { scene_index: self.active_scene, frame_index, pose, viseme }
+    pub fn evaluate(&self, frame_index: u64, live_pose: FacePose, live_viseme: Viseme) -> EvaluatedFrame {
+        if let Some(scene) = self.scenes.get(self.active_scene) {
+            let pose = scene.timeline.evaluate_pose(frame_index, live_pose);
+            let viseme = scene.timeline.evaluate_viseme(frame_index, live_viseme);
+            let active_triggers = scene.timeline.active_triggers(frame_index);
+            let hit_stop_marker = scene.timeline.has_stop_marker_at(frame_index);
+            EvaluatedFrame { scene_index: self.active_scene, frame_index, pose, viseme, active_triggers, hit_stop_marker }
+        } else {
+            EvaluatedFrame {
+                scene_index: self.active_scene,
+                frame_index,
+                pose: live_pose,
+                viseme: live_viseme,
+                active_triggers: Vec::new(),
+                hit_stop_marker: false,
+            }
+        }
     }
 }
 
@@ -56,9 +78,9 @@ mod tests {
     fn sample_document_has_scene_and_evaluates_purely() {
         let doc = Document::sample();
         let before = doc.clone();
-        let frame = doc.evaluate(12, FacePose::neutral(), Viseme::Ah);
+        let frame = doc.evaluate(20, FacePose::neutral(), Viseme::Neutral);
         assert_eq!(doc, before);
-        assert_eq!(frame.frame_index, 12);
+        assert_eq!(frame.frame_index, 20);
         assert_eq!(frame.viseme, Viseme::Ah);
     }
 }
