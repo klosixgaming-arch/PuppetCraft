@@ -127,6 +127,11 @@ impl Session {
                 description: "Render a scene frame to PNG through the CPU oracle renderer.".to_owned(),
             },
             CommandSpec {
+                id: "scene.export_sequence".to_owned(),
+                label: "Export PNG Sequence".to_owned(),
+                description: "Render a range of frames to numbered PNG files in an output directory.".to_owned(),
+            },
+            CommandSpec {
                 id: "timeline.add_marker".to_owned(),
                 label: "Add Marker".to_owned(),
                 description: "Add a normal or stop marker at the specified frame.".to_owned(),
@@ -243,6 +248,26 @@ impl Session {
                 let png = encode_png(&fb);
                 std::fs::write(path, &png)?;
                 Ok(serde_json::json!({ "ok": true, "path": path_str, "width": fb.width, "height": fb.height, "bytes": png.len() }))
+            }
+            "scene.export_sequence" => {
+                let dir_str = args.get("out_dir").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("out_dir"))?;
+                let start_frame = args.get("start_frame").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let end_frame = args.get("end_frame").and_then(serde_json::Value::as_u64).unwrap_or(start_frame);
+                let out_dir = Path::new(dir_str);
+                self.access.check_write(out_dir)?;
+                std::fs::create_dir_all(out_dir)?;
+                let clamped_end = end_frame.min(start_frame.saturating_add(3600));
+                let mut exported = 0_u64;
+                for frame in start_frame..=clamped_end {
+                    let evaluated = self.document.evaluate(frame, FacePose::neutral(), Viseme::Neutral);
+                    let fb = render_frame(&self.document, &evaluated);
+                    let png = encode_png(&fb);
+                    let file_path = out_dir.join(format!("frame_{frame:05}.png"));
+                    self.access.check_write(&file_path)?;
+                    std::fs::write(&file_path, &png)?;
+                    exported += 1;
+                }
+                Ok(serde_json::json!({ "ok": true, "out_dir": dir_str, "frames_exported": exported }))
             }
             "timeline.add_marker" => {
                 let frame = args.get("frame").and_then(serde_json::Value::as_u64).unwrap_or(0);

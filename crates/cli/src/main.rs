@@ -34,6 +34,15 @@ enum CliCommand {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Export a range of scene frames as a numbered PNG sequence.
+    ExportSequence {
+        #[arg(long, default_value_t = 0)]
+        start: u64,
+        #[arg(long, default_value_t = 23)]
+        end: u64,
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
     /// Start the MCP automation entry point (requires explicit read and write roots).
     Mcp {
         #[arg(long)]
@@ -112,6 +121,26 @@ fn main() -> ExitCode {
                 },
                 Err(err) => {
                     eprintln!("puppetcraft-cli render: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        CliCommand::ExportSequence { start, end, out_dir } => {
+            let mut session = Session::default();
+            let args = serde_json::json!({ "start_frame": start, "end_frame": end, "out_dir": out_dir.to_string_lossy() });
+            match session.execute("scene.export_sequence", &args) {
+                Ok(result) => match serde_json::to_string_pretty(&result) {
+                    Ok(json) => {
+                        println!("{json}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("puppetcraft-cli export-sequence: failed to serialize result: {err}");
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(err) => {
+                    eprintln!("puppetcraft-cli export-sequence: {err}");
                     ExitCode::FAILURE
                 }
             }
