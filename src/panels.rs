@@ -1,0 +1,676 @@
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, Stroke, Vec2, WidgetText};
+use egui_dock::TabViewer;
+use puppetcraft_capture::FacePose;
+use puppetcraft_engine::Session;
+use puppetcraft_lipsync::Viseme;
+use puppetcraft_rig::PuppetLayer;
+
+use crate::theme;
+use crate::workspace::{PanelId, WorkspaceKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlsSubTab {
+    Perform,
+    Layout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RigTool {
+    Select,
+    Hand,
+    Zoom,
+    Pin,
+    Handle,
+    Stick,
+    Dangle,
+}
+
+pub struct PanelState {
+    pub project_search: String,
+    pub rig_search: String,
+    pub triggers_search: String,
+    pub properties_search: String,
+    pub timeline_search: String,
+    pub selected_project_row: usize,
+    pub controls_sub_tab: ControlsSubTab,
+    pub active_rig_tool: RigTool,
+    pub playing: bool,
+    pub recording: bool,
+    pub playhead_frame: f32,
+    pub stretchiness: f32,
+    pub bend_strength: f32,
+    pub smooth_transition: f32,
+    pub auto_arm_bend: bool,
+    pub ground_detection: bool,
+    pub auto_sync_artwork: bool,
+    pub camera_enabled: bool,
+    pub mic_enabled: bool,
+    pub status_message: Option<String>,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        Self {
+            project_search: String::new(),
+            rig_search: String::new(),
+            triggers_search: String::new(),
+            properties_search: String::new(),
+            timeline_search: String::new(),
+            selected_project_row: 2,
+            controls_sub_tab: ControlsSubTab::Perform,
+            active_rig_tool: RigTool::Select,
+            playing: false,
+            recording: false,
+            playhead_frame: 24.0,
+            stretchiness: 10.0,
+            bend_strength: 90.0,
+            smooth_transition: 100.0,
+            auto_arm_bend: true,
+            ground_detection: true,
+            auto_sync_artwork: true,
+            camera_enabled: true,
+            mic_enabled: true,
+            status_message: None,
+        }
+    }
+}
+
+pub struct StudioTabViewer<'a> {
+    pub workspace: WorkspaceKind,
+    pub session: &'a mut Session,
+    pub pose: &'a FacePose,
+    pub viseme: Viseme,
+    pub state: &'a mut PanelState,
+}
+
+impl TabViewer for StudioTabViewer<'_> {
+    type Tab = PanelId;
+
+    fn title(&mut self, tab: &mut Self::Tab) -> WidgetText {
+        let puppet_name = self.active_puppet_name();
+        let scene_name = self.active_scene_name();
+        match tab {
+            PanelId::Puppet => format!("Puppet: {puppet_name}").into(),
+            PanelId::Scene => format!("Scene: {scene_name}").into(),
+            PanelId::Timeline => format!("Timeline: {scene_name}").into(),
+            other => other.title().into(),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        match tab {
+            PanelId::Project => self.draw_project_panel(ui),
+            PanelId::History => self.draw_history_panel(ui),
+            PanelId::Triggers => self.draw_triggers_panel(ui),
+            PanelId::Controls => self.draw_controls_panel(ui),
+            PanelId::Puppet => self.draw_puppet_panel(ui),
+            PanelId::Scene => self.draw_scene_panel(ui),
+            PanelId::Timeline => self.draw_timeline_panel(ui),
+            PanelId::CameraMic => self.draw_camera_mic_panel(ui),
+            PanelId::Properties => self.draw_properties_panel(ui),
+        }
+    }
+}
+
+impl StudioTabViewer<'_> {
+    fn active_scene_name(&self) -> String {
+        self.session.document.scenes.get(self.session.document.active_scene).map_or_else(|| "Stage 1".to_owned(), |s| s.name.clone())
+    }
+
+    fn active_puppet_name(&self) -> String {
+        self.session
+            .document
+            .scenes
+            .get(self.session.document.active_scene)
+            .and_then(|s| s.puppets.first())
+            .map_or_else(|| "Starter Puppet".to_owned(), |p| p.name.clone())
+    }
+
+    fn draw_project_panel(&mut self, ui: &mut egui::Ui) {
+        let puppet_name = self.active_puppet_name();
+        let scene_name = self.active_scene_name();
+
+        egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
+            search_box(ui, &mut self.state.project_search, "Search project...");
+            ui.add_space(6.0);
+
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Name").color(theme::TEXT_MUTED).size(11.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("Type ↑").color(theme::TEXT_MUTED).size(11.0));
+                });
+            });
+            ui.separator();
+
+            let rows = [("♪  Voiceover_Take_01.wav", "Audio"), ("♟  ", "Puppet"), ("🎬  ", "Scene")];
+            for (idx, (prefix, kind)) in rows.iter().enumerate() {
+                let label = match idx {
+                    1 => format!("{prefix}{puppet_name}"),
+                    2 => format!("{prefix}{scene_name}"),
+                    _ => (*prefix).to_owned(),
+                };
+                let selected = self.state.selected_project_row == idx;
+                let bg = if selected { theme::BG_ROW_SELECTED } else { Color32::TRANSPARENT };
+                let resp = egui::Frame::NONE
+                    .fill(bg)
+                    .inner_margin(Margin::symmetric(4, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(label).color(theme::TEXT_PRIMARY).size(11.5));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(*kind).color(theme::TEXT_MUTED).size(11.0));
+                            });
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if resp.clicked() {
+                    self.state.selected_project_row = idx;
+                }
+            }
+
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.small_button("🎬").on_hover_text("Add to New Scene (not yet implemented)").clicked() {
+                        self.state.status_message = Some("Add to New Scene is not yet implemented.".to_owned());
+                    }
+                    if ui.small_button("📁").on_hover_text("New Folder (not yet implemented)").clicked() {
+                        self.state.status_message = Some("New Folder is not yet implemented.".to_owned());
+                    }
+                    if ui.small_button("🗑").on_hover_text("Delete Item (not yet implemented)").clicked() {
+                        self.state.status_message = Some("Delete Item is not yet implemented.".to_owned());
+                    }
+                });
+                ui.separator();
+            });
+        });
+    }
+
+    fn draw_history_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::NONE.inner_margin(Margin::same(8)).show(ui, |ui| {
+            ui.label(egui::RichText::new("Session History").color(theme::TEXT_MUTED).size(11.0));
+            ui.separator();
+            ui.label(egui::RichText::new("• Project opened").color(theme::TEXT_PRIMARY).size(12.0));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Undo").clicked() {
+                    let _ = self.session.execute("edit.undo", &serde_json::json!({}));
+                }
+                if ui.button("Redo").clicked() {
+                    let _ = self.session.execute("edit.redo", &serde_json::json!({}));
+                }
+            });
+        });
+    }
+
+    fn draw_triggers_panel(&mut self, ui: &mut egui::Ui) {
+        let puppet_name = self.active_puppet_name();
+        egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("🎹  {puppet_name}")).color(theme::TEXT_PRIMARY).size(12.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("+").on_hover_text("Create Trigger (not yet implemented)").clicked() {
+                        self.state.status_message = Some("Trigger creation is not yet implemented.".to_owned());
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            search_box(ui, &mut self.state.triggers_search, "Search triggers...");
+            ui.centered_and_justified(|ui| {
+                ui.label(egui::RichText::new("Drop layers, replays, or audio here to create triggers.").color(theme::TEXT_MUTED).size(11.5));
+            });
+        });
+    }
+
+    fn draw_controls_panel(&mut self, ui: &mut egui::Ui) {
+        let puppet_name = self.active_puppet_name();
+        egui::Frame::NONE.inner_margin(Margin::same(8)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (tab, label) in [(ControlsSubTab::Perform, "Perform"), (ControlsSubTab::Layout, "Layout")] {
+                    let active = self.state.controls_sub_tab == tab;
+                    let color = if active { Color32::WHITE } else { theme::TEXT_MUTED };
+                    let resp = ui.add(egui::Label::new(egui::RichText::new(label).color(color).size(12.0)).sense(egui::Sense::click()));
+                    if active {
+                        let y = resp.rect.max.y + 2.0;
+                        ui.painter()
+                            .line_segment([Pos2::new(resp.rect.min.x, y), Pos2::new(resp.rect.max.x, y)], Stroke::new(2.0_f32, Color32::WHITE));
+                    }
+                    if resp.clicked() {
+                        self.state.controls_sub_tab = tab;
+                    }
+                    ui.add_space(10.0);
+                }
+            });
+            ui.separator();
+            ui.centered_and_justified(|ui| {
+                if theme::pill_button(ui, &format!("Generate Controls for \"{puppet_name}\"")).clicked() {
+                    self.state.status_message = Some("Automatic control panel generation is not yet implemented.".to_owned());
+                }
+            });
+        });
+    }
+
+    fn draw_puppet_panel(&mut self, ui: &mut egui::Ui) {
+        let puppet = self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()).cloned();
+
+        egui::SidePanel::left("puppet_layer_tree").resizable(true).default_width(230.0).show_inside(ui, |ui| {
+            egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(6)).show(ui, |ui| {
+                search_box(ui, &mut self.state.rig_search, "Search layers...");
+                ui.add_space(6.0);
+                if let Some(ref p) = puppet {
+                    ui.label(egui::RichText::new(format!("♟  {}", p.name)).color(theme::TEXT_PRIMARY).size(12.0).strong());
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        draw_layer_tree(ui, &p.root, 0);
+                    });
+                }
+            });
+        });
+
+        egui::TopBottomPanel::bottom("rig_toolbar").exact_height(30.0).show_inside(ui, |ui| {
+            egui::Frame::NONE.fill(theme::BG_HEADER).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("▲  ○  ◉").color(theme::TEXT_MUTED).size(12.0));
+                    ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+                        ui.horizontal(|ui| {
+                            for (tool, icon, tip) in [
+                                (RigTool::Select, "➤", "Select Tool"),
+                                (RigTool::Hand, "✋", "Hand Tool"),
+                                (RigTool::Zoom, "🔍", "Zoom Tool"),
+                                (RigTool::Pin, "📍", "Pin Tool"),
+                                (RigTool::Handle, "◎", "Handle Tool"),
+                                (RigTool::Stick, "╱", "Stick Tool"),
+                                (RigTool::Dangle, "〰", "Dangle Tool"),
+                            ] {
+                                let selected = self.state.active_rig_tool == tool;
+                                let text = egui::RichText::new(icon).color(if selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY });
+                                if ui.selectable_label(selected, text).on_hover_text(tip).clicked() {
+                                    self.state.active_rig_tool = tool;
+                                }
+                            }
+                        });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new("50% ▾").color(theme::ACCENT_BLUE_TEXT).size(11.5));
+                    });
+                });
+            });
+        });
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
+            let rect = ui.available_rect_before_wrap();
+            let _ = ui.allocate_rect(rect, egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            draw_checkerboard(&painter, rect);
+            draw_clean_room_puppet(&painter, rect.center(), rect.height().min(rect.width()) * 0.36, self.pose, self.viseme);
+        });
+    }
+
+    fn draw_scene_panel(&mut self, ui: &mut egui::Ui) {
+        egui::TopBottomPanel::bottom("scene_transport").exact_height(38.0).show_inside(ui, |ui| {
+            egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let frame = self.state.playhead_frame as u32;
+                    let secs = frame / 24;
+                    let rem = frame % 24;
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(format!("00:{secs:02}:{rem:02}")).color(theme::TEXT_PRIMARY).monospace().size(12.5));
+                        ui.label(egui::RichText::new("24 fps").color(theme::TEXT_MUTED).size(10.0));
+                    });
+
+                    ui.add_space(24.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui.small_button("⏮").on_hover_text("Jump to Start").clicked() {
+                            self.state.playhead_frame = 0.0;
+                        }
+                        if ui.small_button("◀").on_hover_text("Step Back").clicked() {
+                            self.state.playhead_frame = (self.state.playhead_frame - 1.0).max(0.0);
+                        }
+                        if ui.small_button("⏹").on_hover_text("Stop").clicked() {
+                            self.state.playing = false;
+                            self.state.recording = false;
+                        }
+                        let play_icon = if self.state.playing { "⏸" } else { "▶" };
+                        if ui.small_button(play_icon).on_hover_text("Play / Pause").clicked() {
+                            self.state.playing = !self.state.playing;
+                        }
+                        if ui.small_button("▶|").on_hover_text("Step Forward").clicked() {
+                            self.state.playhead_frame += 1.0;
+                        }
+                        let rec_color = if self.state.recording { Color32::WHITE } else { theme::RECORD_RED };
+                        let rec_fill = if self.state.recording { theme::RECORD_RED } else { theme::BG_SUBHEADER };
+                        if ui.add(egui::Button::new(egui::RichText::new("●").color(rec_color)).fill(rec_fill)).on_hover_text("Record").clicked() {
+                            self.state.recording = !self.state.recording;
+                        }
+                        ui.label(egui::RichText::new("1.0x").color(theme::TEXT_MUTED).size(11.0));
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new("(70%) ▾").color(theme::ACCENT_BLUE_TEXT).size(11.5));
+                        ui.label(egui::RichText::new("↺  ▦  📷  ◈").color(theme::TEXT_MUTED).size(12.0));
+                    });
+                });
+            });
+        });
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
+            let avail = ui.available_rect_before_wrap();
+            let _ = ui.allocate_rect(avail, egui::Sense::hover());
+            let aspect = 16.0 / 9.0;
+            let mut stage_w = (avail.width() - 24.0).max(120.0);
+            let mut stage_h = stage_w / aspect;
+            if stage_h > avail.height() - 16.0 {
+                stage_h = (avail.height() - 16.0).max(90.0);
+                stage_w = stage_h * aspect;
+            }
+            let stage_rect = Rect::from_center_size(avail.center(), Vec2::new(stage_w, stage_h));
+            let painter = ui.painter_at(stage_rect);
+
+            // Clean-room painted backdrop (sky, hills, water)
+            painter.rect_filled(stage_rect, CornerRadius::ZERO, Color32::from_rgb(0xB4, 0xD6, 0xDE));
+            let hill = Rect::from_min_max(Pos2::new(stage_rect.min.x, stage_rect.min.y + stage_h * 0.56), stage_rect.max);
+            painter.rect_filled(hill, CornerRadius::ZERO, Color32::from_rgb(0xD8, 0xA8, 0x38));
+            let pond = Rect::from_min_max(
+                Pos2::new(stage_rect.min.x + stage_w * 0.08, stage_rect.min.y + stage_h * 0.64),
+                Pos2::new(stage_rect.max.x - stage_w * 0.06, stage_rect.min.y + stage_h * 0.84),
+            );
+            painter.rect_filled(pond, CornerRadius::same(18), Color32::from_rgb(0x5B, 0x82, 0xA4));
+
+            draw_clean_room_puppet(
+                &painter,
+                Pos2::new(stage_rect.center().x + stage_w * 0.06, stage_rect.center().y + stage_h * 0.04),
+                stage_h * 0.36,
+                self.pose,
+                self.viseme,
+            );
+            painter.rect_stroke(stage_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::BORDER_SUBTLE), egui::StrokeKind::Inside);
+        });
+    }
+
+    fn draw_timeline_panel(&mut self, ui: &mut egui::Ui) {
+        let puppet_name = self.active_puppet_name();
+        let tracks: [(&str, &str, Color32, f32); 6] = [
+            (&puppet_name, "Puppet", Color32::from_rgb(0x52, 0x5C, 0x88), 0.72),
+            ("Dragger", "Handle (Left Wrist)", theme::TAKE_BLUE, 0.70),
+            ("Eye Gaze", "Mouse & Touch Input", theme::TAKE_SLATE, 0.72),
+            ("Face", "Camera Input", theme::TAKE_SLATE, 0.71),
+            ("Lip Sync", "Audio Input · Visemes", theme::TAKE_OLIVE, 0.70),
+            ("Voiceover_Take_01.wav", "Audio", theme::TAKE_TEAL, 0.70),
+        ];
+
+        egui::SidePanel::left("timeline_tracks").resizable(true).default_width(230.0).show_inside(ui, |ui| {
+            egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(6)).show(ui, |ui| {
+                search_box(ui, &mut self.state.timeline_search, "Search tracks...");
+                ui.add_space(6.0);
+                for (idx, (name, sub, _, _)) in tracks.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let icon = if idx == 5 { "🔊" } else { "👁" };
+                        ui.label(egui::RichText::new(icon).color(theme::TEXT_MUTED).size(11.0));
+                        ui.label(egui::RichText::new(*name).color(theme::TEXT_PRIMARY).size(11.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(*sub).color(theme::TEXT_MUTED).size(10.0));
+                        });
+                    });
+                    ui.add_space(2.0);
+                }
+            });
+        });
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
+            let rect = ui.available_rect_before_wrap();
+            let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+            let painter = ui.painter_at(rect);
+
+            // Time ruler
+            let ruler_h = 24.0;
+            let ruler_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + ruler_h));
+            painter.rect_filled(ruler_rect, CornerRadius::ZERO, theme::BG_HEADER);
+            let total_frames = 360.0_f32;
+            for tick in 0..=12 {
+                let frac = tick as f32 / 12.0;
+                let x = rect.min.x + frac * rect.width();
+                painter.line_segment(
+                    [Pos2::new(x, ruler_rect.min.y + 14.0), Pos2::new(x, ruler_rect.max.y)],
+                    Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+                );
+                painter.text(
+                    Pos2::new(x + 3.0, ruler_rect.min.y + 6.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("0:{:02}", tick * 2),
+                    egui::FontId::monospace(9.5),
+                    theme::TEXT_MUTED,
+                );
+            }
+
+            // Track take bars
+            let row_h = 20.0;
+            for (idx, (_, _, color, width_frac)) in tracks.iter().enumerate() {
+                let y = ruler_rect.max.y + 6.0 + idx as f32 * (row_h + 3.0);
+                let bar = Rect::from_min_size(Pos2::new(rect.min.x + 2.0, y), Vec2::new((rect.width() * width_frac).max(20.0), row_h - 2.0));
+                painter.rect_filled(bar, CornerRadius::same(2), *color);
+            }
+
+            // Interactive playhead scrubbing
+            if response.clicked() || response.dragged() {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    let frac = ((pointer.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
+                    self.state.playhead_frame = frac * total_frames;
+                }
+            }
+            let playhead_x = rect.min.x + (self.state.playhead_frame / total_frames).clamp(0.0, 1.0) * rect.width();
+            painter.line_segment([Pos2::new(playhead_x, rect.min.y), Pos2::new(playhead_x, rect.max.y)], Stroke::new(1.5_f32, theme::ACCENT_BLUE));
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(playhead_x, rect.min.y + 6.0), Vec2::new(10.0, 10.0)),
+                CornerRadius::same(2),
+                theme::ACCENT_BLUE,
+            );
+        });
+    }
+
+    fn draw_camera_mic_panel(&mut self, ui: &mut egui::Ui) {
+        egui::TopBottomPanel::bottom("camera_mic_bar").exact_height(34.0).show_inside(ui, |ui| {
+            egui::Frame::NONE.fill(theme::BG_HEADER).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Calibrate").color(theme::TEXT_PRIMARY).size(11.5))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_PILL))
+                                .corner_radius(CornerRadius::same(12)),
+                        )
+                        .clicked()
+                    {
+                        self.state.status_message = Some("Webcam face calibration is not yet implemented.".to_owned());
+                    }
+                    ui.add_space(6.0);
+                    let cam_color = if self.state.camera_enabled { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_MUTED };
+                    if ui.small_button(egui::RichText::new("📷").color(cam_color)).on_hover_text("Toggle Camera Input").clicked() {
+                        self.state.camera_enabled = !self.state.camera_enabled;
+                    }
+                    let mic_color = if self.state.mic_enabled { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_MUTED };
+                    if ui.small_button(egui::RichText::new("🎤").color(mic_color)).on_hover_text("Toggle Microphone Input").clicked() {
+                        self.state.mic_enabled = !self.state.mic_enabled;
+                    }
+                });
+            });
+        });
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
+            ui.centered_and_justified(|ui| {
+                let status = match (self.state.camera_enabled, self.state.mic_enabled) {
+                    (true, true) => "Camera & Mic armed (capture driver pending)",
+                    (true, false) => "Camera armed · Mic muted",
+                    (false, true) => "Camera off · Mic armed",
+                    (false, false) => "Camera & Mic off",
+                };
+                ui.label(egui::RichText::new(status).color(theme::TEXT_MUTED).size(11.5));
+            });
+        });
+    }
+
+    fn draw_properties_panel(&mut self, ui: &mut egui::Ui) {
+        let puppet_name = self.active_puppet_name();
+        egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
+            // Puppet banner header (matches purple-tinted bar in Record/Stream)
+            let banner_fill = if self.workspace == WorkspaceKind::Rig { theme::BG_HEADER } else { theme::BG_PUPPET_BANNER };
+            egui::Frame::NONE.fill(banner_fill).inner_margin(Margin::symmetric(6, 4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("♟  {puppet_name}")).color(Color32::WHITE).size(12.0).strong());
+                });
+            });
+            ui.add_space(4.0);
+            search_box(ui, &mut self.state.properties_search, "Search properties...");
+            ui.add_space(6.0);
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.workspace == WorkspaceKind::Rig {
+                    egui::CollapsingHeader::new("Puppet").default_open(true).show(ui, |ui| {
+                        ui.label(egui::RichText::new("source/starter-puppet.puppetcraft").color(theme::ACCENT_BLUE_TEXT).size(11.0));
+                        ui.checkbox(&mut self.state.auto_sync_artwork, "Auto-sync with Artwork");
+                    });
+
+                    egui::CollapsingHeader::new("Puppet Mesh").default_open(true).show(ui, |ui| {
+                        property_text_row(ui, "Mesh Shape", "Contour");
+                        property_text_row(ui, "Connect Islands", "Nearest");
+                    });
+
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new("Behaviors").default_open(true).show(ui, |ui| {
+                        for name in ["Dragger", "Eye Gaze", "Face", "Handle Fixer"] {
+                            egui::CollapsingHeader::new(name).default_open(false).show(ui, |ui| {
+                                ui.label(egui::RichText::new("Behavior parameters pending.").color(theme::TEXT_MUTED).size(11.0));
+                            });
+                        }
+                        egui::CollapsingHeader::new("Limb IK").default_open(true).show(ui, |ui| {
+                            property_slider_row(ui, "Stretchiness", &mut self.state.stretchiness, 0.0..=100.0, "%");
+                            property_slider_row(ui, "Bend Strength", &mut self.state.bend_strength, 0.0..=100.0, "%");
+                            ui.checkbox(&mut self.state.auto_arm_bend, "Auto Arm Bend");
+                            property_slider_row(ui, "Smooth Transition", &mut self.state.smooth_transition, 0.0..=100.0, "%");
+                            ui.checkbox(&mut self.state.ground_detection, "Ground Detection");
+                        });
+                        for name in ["Lip Sync", "Physics", "Transform", "Triggers", "Walk"] {
+                            egui::CollapsingHeader::new(name).default_open(false).show(ui, |ui| {
+                                ui.label(egui::RichText::new("Behavior parameters pending.").color(theme::TEXT_MUTED).size(11.0));
+                            });
+                        }
+                    });
+                } else {
+                    egui::CollapsingHeader::new("Puppet Track Behaviors").default_open(true).show(ui, |ui| {
+                        for (name, armed) in [
+                            ("Dragger", true),
+                            ("Eye Gaze", false),
+                            ("Face", false),
+                            ("Limb IK", true),
+                            ("Lip Sync", true),
+                            ("Physics", false),
+                            ("Transform", false),
+                            ("Triggers", true),
+                            ("Walk", true),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("👁").color(theme::TEXT_MUTED).size(11.0));
+                                let dot_color = if armed { theme::RECORD_RED } else { theme::TEXT_DISABLED };
+                                ui.label(egui::RichText::new("●").color(dot_color).size(10.0));
+                                ui.label(egui::RichText::new(name).color(theme::TEXT_PRIMARY).size(11.5));
+                            });
+                        }
+                    });
+                    if self.workspace == WorkspaceKind::Stream {
+                        ui.add_space(6.0);
+                        egui::CollapsingHeader::new("Replays").default_open(true).show(ui, |ui| {
+                            ui.label(egui::RichText::new("No replays recorded yet.").color(theme::TEXT_MUTED).size(11.0));
+                        });
+                    }
+                }
+            });
+        });
+    }
+}
+
+fn search_box(ui: &mut egui::Ui, value: &mut String, hint: &str) {
+    ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
+}
+
+fn property_text_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).color(theme::TEXT_MUTED).size(11.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(value).color(theme::TEXT_PRIMARY).size(11.0));
+        });
+    });
+}
+
+fn property_slider_row(ui: &mut egui::Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).color(theme::TEXT_MUTED).size(11.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::DragValue::new(value).range(range).suffix(suffix).speed(0.5));
+        });
+    });
+}
+
+fn draw_layer_tree(ui: &mut egui::Ui, layer: &PuppetLayer, depth: usize) {
+    ui.horizontal(|ui| {
+        ui.add_space(depth as f32 * 14.0);
+        let eye = if layer.visible { "👁" } else { "·" };
+        ui.label(egui::RichText::new(eye).color(theme::TEXT_MUTED).size(11.0));
+        let crown = if !layer.tags.is_empty() { "♛" } else { " " };
+        ui.label(egui::RichText::new(crown).color(theme::TEXT_MUTED).size(10.5));
+        ui.label(egui::RichText::new(&layer.name).color(theme::TEXT_PRIMARY).size(11.5));
+    });
+    for child in &layer.children {
+        draw_layer_tree(ui, child, depth + 1);
+    }
+}
+
+fn draw_checkerboard(painter: &egui::Painter, rect: Rect) {
+    let cell = 12.0;
+    let light = Color32::from_rgb(0x4A, 0x4A, 0x4E);
+    let dark = Color32::from_rgb(0x3C, 0x3C, 0x40);
+    let cols = (rect.width() / cell).ceil() as usize;
+    let rows = (rect.height() / cell).ceil() as usize;
+    for r in 0..rows {
+        for c in 0..cols {
+            let color = if (r + c) % 2 == 0 { light } else { dark };
+            let min = Pos2::new(rect.min.x + c as f32 * cell, rect.min.y + r as f32 * cell);
+            painter.rect_filled(Rect::from_min_size(min, Vec2::splat(cell)), CornerRadius::ZERO, color);
+        }
+    }
+}
+
+fn draw_clean_room_puppet(painter: &egui::Painter, center: Pos2, scale: f32, pose: &FacePose, viseme: Viseme) {
+    let head_center = Pos2::new(center.x + pose.head_offset.x * 20.0, center.y - scale * 0.32 + pose.head_offset.y * 20.0);
+    let torso_rect = Rect::from_center_size(Pos2::new(center.x, center.y + scale * 0.45), Vec2::new(scale * 0.9, scale * 0.95));
+
+    // Torso
+    painter.rect_filled(torso_rect, CornerRadius::same(18), Color32::from_rgb(0x74, 0xB8, 0x44));
+    painter.rect_stroke(torso_rect, CornerRadius::same(18), Stroke::new(2.0_f32, Color32::from_rgb(0x1E, 0x24, 0x1A)), egui::StrokeKind::Inside);
+
+    // Head
+    let head_r = scale * 0.44;
+    painter.circle_filled(head_center, head_r, Color32::from_rgb(0x9A, 0x5B, 0x36));
+    painter.circle_stroke(head_center, head_r, Stroke::new(2.0_f32, Color32::from_rgb(0x2B, 0x19, 0x10)));
+
+    // Eyes
+    let eye_y = head_center.y - head_r * 0.1;
+    let eye_dx = head_r * 0.34;
+    let eye_r = head_r * 0.2;
+    for side in [-1.0_f32, 1.0_f32] {
+        let eye_pos = Pos2::new(head_center.x + side * eye_dx, eye_y);
+        painter.circle_filled(eye_pos, eye_r, Color32::WHITE);
+        painter.circle_filled(
+            Pos2::new(eye_pos.x + pose.gaze.x * 4.0, eye_pos.y + pose.gaze.y * 4.0),
+            eye_r * 0.48,
+            Color32::from_rgb(0x20, 0x16, 0x12),
+        );
+    }
+
+    // Mouth based on viseme
+    let mouth_h = match viseme {
+        Viseme::Neutral => 3.0,
+        Viseme::Ah | Viseme::Oh => 12.0,
+        _ => 7.0,
+    };
+    let mouth_rect = Rect::from_center_size(Pos2::new(head_center.x, head_center.y + head_r * 0.42), Vec2::new(head_r * 0.42, mouth_h));
+    painter.rect_filled(mouth_rect, CornerRadius::same(4), Color32::from_rgb(0xB8, 0x4A, 0x52));
+}

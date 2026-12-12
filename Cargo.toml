@@ -25,6 +25,7 @@ thiserror = "2"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 clap = { version = "4", features = ["derive", "env"] }
 eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+egui_dock = "0.16"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -52,6 +53,7 @@ puppetcraft-doc.workspace = true
 puppetcraft-render.workspace = true
 puppetcraft-engine.workspace = true
 eframe.workspace = true
+egui_dock.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
