@@ -303,6 +303,43 @@ fn puppet_archive_merges_handles_mesh_options_and_swap_sets() {
 }
 
 #[test]
+fn png_importer_decodes_rgba_and_creates_tagged_layer() {
+    let mut img = image::RgbaImage::new(16, 12);
+    img.put_pixel(0, 0, image::Rgba([255, 40, 20, 255]));
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png).unwrap();
+
+    let imported = import_bytes("+Left Arm", &png_bytes).expect("valid synthetic PNG");
+    assert_eq!(imported.canvas_size, Vec2::new(16.0, 12.0));
+    assert_eq!(imported.puppet.name, "Left Arm");
+    let layer = &imported.puppet.root.children[0];
+    assert!(layer.independent);
+    assert!(layer.tags.contains(&PartTag::LeftArm));
+
+    let raster = imported.raster.expect("decoded RGBA buffer");
+    assert_eq!((raster.width, raster.height), (16, 12));
+    assert_eq!(raster.rgba.len(), 16 * 12 * 4);
+    assert_eq!(&raster.rgba[0..4], &[255, 40, 20, 255]);
+}
+
+#[test]
+fn jpeg_importer_decodes_rgb_to_rgba_puppet() {
+    let mut img = image::RgbImage::new(8, 8);
+    for p in img.pixels_mut() {
+        *p = image::Rgb([10, 120, 240]);
+    }
+    let mut jpg_bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg).unwrap();
+
+    let imported = import_bytes("Head", &jpg_bytes).expect("valid synthetic JPEG");
+    assert_eq!(imported.canvas_size, Vec2::new(8.0, 8.0));
+    assert!(imported.puppet.root.children[0].tags.contains(&PartTag::Head));
+    let raster = imported.raster.expect("decoded RGBA buffer");
+    assert_eq!((raster.width, raster.height), (8, 8));
+    assert_eq!(raster.rgba[3], 255); // opaque alpha
+}
+
+#[test]
 fn unknown_bytes_return_unsupported_format() {
     let err = import_bytes("Bad", b"not-a-puppet-file").unwrap_err();
     assert!(matches!(err, ImportError::UnsupportedFormat));

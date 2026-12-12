@@ -1,3 +1,4 @@
+pub mod image_import;
 pub mod lua_table;
 pub mod psd;
 pub mod puppet_archive;
@@ -17,6 +18,8 @@ pub enum ImportError {
     UnsupportedFormat,
     #[error("invalid PSD header or structure: {0}")]
     InvalidPsd(String),
+    #[error("invalid raster image: {0}")]
+    InvalidImage(String),
     #[error("invalid ZIP archive: {0}")]
     InvalidZip(String),
     #[error("invalid metadata table: {0}")]
@@ -27,22 +30,38 @@ pub enum ImportError {
     Decompress(#[from] std::io::Error),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedPuppet {
     pub puppet: Puppet,
     pub canvas_size: Vec2,
+    pub raster: Option<DecodedImage>,
     pub warnings: Vec<String>,
 }
 
-/// Auto-detect and import either a layered PSD (`8BPS`) or a ZIP-packaged `.puppet` archive (`PK\x03\x04`).
+/// Auto-detect and import a layered PSD (`8BPS`), a ZIP-packaged `.puppet` archive (`PK\x03\x04`),
+/// or a PNG/JPEG raster image.
 pub fn import_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
     if bytes.starts_with(b"8BPS") {
         import_psd_bytes(default_name, bytes)
     } else if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         import_puppet_archive_bytes(default_name, bytes)
+    } else if image_import::detect_image_format(bytes).is_some() {
+        import_image_bytes(default_name, bytes)
     } else {
         Err(ImportError::UnsupportedFormat)
     }
+}
+
+/// Import a PNG or JPEG raster image into a single-layer puppet with decoded RGBA8 pixels.
+pub fn import_image_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
+    image_import::parse_image_puppet(default_name, bytes)
 }
 
 /// Import a layered PSD file and auto-tag its layer hierarchy.

@@ -152,7 +152,7 @@ pub fn parse_psd_puppet(default_name: &str, bytes: &[u8]) -> Result<ImportedPupp
         root,
     };
 
-    Ok(ImportedPuppet { puppet, canvas_size, warnings })
+    Ok(ImportedPuppet { puppet, canvas_size, raster: None, warnings })
 }
 
 fn build_layer_tree(root_name: &str, raw_layers: &[RawPsdLayer]) -> PuppetLayer {

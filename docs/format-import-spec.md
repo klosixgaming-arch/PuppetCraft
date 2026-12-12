@@ -10,6 +10,10 @@ This document describes PuppetCraft's clean-room importer architecture in `puppe
 |---|---|---|
 | Layered PSD (v1) | `8BPS` | `import::psd::parse_psd_puppet` |
 | ZIP-packaged `.puppet` archive | `PK\x03\x04` | `import::puppet_archive::parse_puppet_archive` |
+| PNG raster image | `\x89PNG\r\n\x1a\n` | `import::image_import::parse_image_puppet` |
+| JPEG raster image | `\xFF\xD8\xFF` | `import::image_import::parse_image_puppet` |
+| WAV audio (`RIFF`/`WAVE`) | `RIFF....WAVE` | `puppetcraft_lipsync::audio::import_audio_bytes` |
+| AIFF audio (`FORM`/`AIFF`) | `FORM....AIFF` | `puppetcraft_lipsync::audio::import_audio_bytes` |
 
 ## PSD Layer Auto-Rigging (`import::psd`)
 

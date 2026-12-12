@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use puppetcraft_doc::{Document, Scene};
-use puppetcraft_rig::import::{ImportError, import_bytes};
+use puppetcraft_doc::{AudioTrack, Document, Scene};
+use puppetcraft_lipsync::audio::{AudioImportError, analyze_lip_sync, import_audio_bytes};
+use puppetcraft_rig::import::{DecodedImage, ImportError, import_bytes};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -17,6 +19,8 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
     #[error("puppet import error: {0}")]
     Import(#[from] ImportError),
+    #[error("audio import error: {0}")]
+    AudioImport(#[from] AudioImportError),
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
 }
@@ -56,6 +60,7 @@ pub struct CommandSpec {
 pub struct Session {
     pub document: Document,
     pub access: AccessPolicy,
+    pub image_assets: HashMap<String, DecodedImage>,
     undo_stack: Vec<Document>,
     redo_stack: Vec<Document>,
 }
@@ -69,7 +74,7 @@ impl Default for Session {
 impl Session {
     #[must_use]
     pub fn new(document: Document) -> Self {
-        Self { document, access: AccessPolicy::default(), undo_stack: Vec::new(), redo_stack: Vec::new() }
+        Self { document, access: AccessPolicy::default(), image_assets: HashMap::new(), undo_stack: Vec::new(), redo_stack: Vec::new() }
     }
 
     #[must_use]
@@ -83,8 +88,13 @@ impl Session {
             CommandSpec { id: "doc.rename".to_owned(), label: "Rename Project".to_owned(), description: "Update the document title.".to_owned() },
             CommandSpec {
                 id: "puppet.import".to_owned(),
-                label: "Import Puppet".to_owned(),
-                description: "Import a layered PSD or .puppet archive into the active scene.".to_owned(),
+                label: "Import Puppet or Image".to_owned(),
+                description: "Import a layered PSD, .puppet archive, PNG, or JPEG into the active scene.".to_owned(),
+            },
+            CommandSpec {
+                id: "audio.import".to_owned(),
+                label: "Import Audio".to_owned(),
+                description: "Import a WAV or AIFF audio clip and generate a lip-sync viseme track on the active scene.".to_owned(),
             },
             CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
             CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
@@ -96,6 +106,7 @@ impl Session {
             "doc.new" => {
                 self.push_undo();
                 self.document = Document::sample();
+                self.image_assets.clear();
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title }))
             }
             "doc.rename" => {
@@ -122,20 +133,14 @@ impl Session {
                 let layer_count = imported.puppet.root.layer_count();
                 let pin_count = imported.puppet.root.pin_count();
                 let swap_set_count = imported.puppet.swap_sets.len();
+                let has_raster = imported.raster.is_some();
+
+                if let Some(raster) = imported.raster {
+                    self.image_assets.insert(puppet_id.clone(), raster);
+                }
 
                 self.push_undo();
-                if self.document.scenes.is_empty() {
-                    self.document.scenes.push(Scene {
-                        id: "scene-1".to_owned(),
-                        name: "Stage 1".to_owned(),
-                        width: 1280,
-                        height: 720,
-                        fps: 30.0,
-                        puppets: Vec::new(),
-                    });
-                    self.document.active_scene = 0;
-                }
-                let idx = self.document.active_scene.min(self.document.scenes.len() - 1);
+                let idx = self.ensure_active_scene();
                 self.document.scenes[idx].puppets.push(imported.puppet);
 
                 Ok(serde_json::json!({
@@ -147,7 +152,48 @@ impl Session {
                     "layer_count": layer_count,
                     "pin_count": pin_count,
                     "swap_set_count": swap_set_count,
+                    "has_raster": has_raster,
                     "warnings": imported.warnings,
+                }))
+            }
+            "audio.import" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let path = Path::new(path_str);
+                self.access.check_read(path)?;
+                let bytes = std::fs::read(path)?;
+                let fallback_name = args
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(ToOwned::to_owned))
+                    .unwrap_or_else(|| "Audio Track".to_owned());
+
+                let clip = import_audio_bytes(&fallback_name, &bytes)?;
+                let idx = self.ensure_active_scene();
+                let fps = self.document.scenes[idx].fps;
+                let visemes = analyze_lip_sync(&clip, fps);
+                let frame_count = visemes.len();
+                let track = AudioTrack {
+                    id: clip.id.clone(),
+                    name: clip.name.clone(),
+                    sample_rate: clip.sample_rate,
+                    channels: clip.channels,
+                    duration_secs: clip.duration_secs,
+                    fps,
+                    visemes,
+                };
+
+                self.push_undo();
+                self.document.scenes[idx].audio_tracks.push(track);
+
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "track_id": clip.id,
+                    "name": clip.name,
+                    "sample_rate": clip.sample_rate,
+                    "channels": clip.channels,
+                    "duration_secs": clip.duration_secs,
+                    "frame_count": frame_count,
                 }))
             }
             "edit.undo" => {
@@ -170,6 +216,22 @@ impl Session {
             }
             other => Err(EngineError::UnknownCommand(other.to_owned())),
         }
+    }
+
+    fn ensure_active_scene(&mut self) -> usize {
+        if self.document.scenes.is_empty() {
+            self.document.scenes.push(Scene {
+                id: "scene-1".to_owned(),
+                name: "Stage 1".to_owned(),
+                width: 1280,
+                height: 720,
+                fps: 30.0,
+                puppets: Vec::new(),
+                audio_tracks: Vec::new(),
+            });
+            self.document.active_scene = 0;
+        }
+        self.document.active_scene.min(self.document.scenes.len() - 1)
     }
 
     fn push_undo(&mut self) {
@@ -202,10 +264,12 @@ mod tests {
     }
 
     #[test]
-    fn puppet_import_enforces_read_policy() {
+    fn puppet_and_audio_import_enforce_read_policy() {
         let mut session = Session::default();
         session.access.read_roots = vec![PathBuf::from("/allowed/read")];
-        let err = session.execute("puppet.import", &serde_json::json!({ "path": "/forbidden/demo.psd" })).unwrap_err();
+        let err = session.execute("puppet.import", &serde_json::json!({ "path": "/forbidden/demo.png" })).unwrap_err();
+        assert!(matches!(err, EngineError::AccessDenied(_)));
+        let err = session.execute("audio.import", &serde_json::json!({ "path": "/forbidden/voice.wav" })).unwrap_err();
         assert!(matches!(err, EngineError::AccessDenied(_)));
     }
 }

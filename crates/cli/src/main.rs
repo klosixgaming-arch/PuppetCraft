@@ -15,9 +15,14 @@ struct Cli {
 enum CliCommand {
     /// List registered engine commands as JSON.
     Commands,
-    /// Import a layered PSD or .puppet archive and print the resulting rig summary as JSON.
+    /// Import a layered PSD, .puppet archive, PNG, or JPEG and print the rig summary as JSON.
     Import {
-        /// Path to a `.psd` or `.puppet` file.
+        /// Path to a `.psd`, `.puppet`, `.png`, `.jpg`, or `.jpeg` file.
+        path: PathBuf,
+    },
+    /// Import a WAV or AIFF audio clip and print the generated lip-sync track summary as JSON.
+    ImportAudio {
+        /// Path to a `.wav` or `.aiff` audio file.
         path: PathBuf,
     },
     /// Start the MCP automation entry point (requires explicit read and write roots).
@@ -42,32 +47,35 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        CliCommand::Import { path } => {
-            let mut session = Session::default();
-            let args = serde_json::json!({ "path": path.to_string_lossy() });
-            match session.execute("puppet.import", &args) {
-                Ok(result) => match serde_json::to_string_pretty(&result) {
-                    Ok(json) => {
-                        println!("{json}");
-                        ExitCode::SUCCESS
-                    }
-                    Err(err) => {
-                        eprintln!("puppetcraft-cli: failed to serialize result: {err}");
-                        ExitCode::FAILURE
-                    }
-                },
-                Err(err) => {
-                    eprintln!("puppetcraft-cli import: {err}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
+        CliCommand::Import { path } => run_import("puppet.import", &path),
+        CliCommand::ImportAudio { path } => run_import("audio.import", &path),
         CliCommand::Mcp { automation_read_root, automation_write_root } => {
             let (Some(read_root), Some(write_root)) = (automation_read_root, automation_write_root) else {
                 eprintln!("puppetcraft-cli mcp: refusing to start without both --automation-read-root and --automation-write-root");
                 return ExitCode::FAILURE;
             };
             eprintln!("puppetcraft-cli mcp: not yet implemented (read root: {}, write root: {})", read_root.display(), write_root.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_import(command: &str, path: &std::path::Path) -> ExitCode {
+    let mut session = Session::default();
+    let args = serde_json::json!({ "path": path.to_string_lossy() });
+    match session.execute(command, &args) {
+        Ok(result) => match serde_json::to_string_pretty(&result) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("puppetcraft-cli: failed to serialize output: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("puppetcraft-cli {command}: {err}");
             ExitCode::FAILURE
         }
     }
