@@ -25,6 +25,13 @@ enum CliCommand {
         /// Path to a `.wav` or `.aiff` file.
         path: PathBuf,
     },
+    /// Render a scene frame to PNG through the CPU oracle renderer.
+    Render {
+        #[arg(long, default_value_t = 0)]
+        frame: u64,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Start the MCP automation entry point (requires explicit read and write roots).
     Mcp {
         #[arg(long)]
@@ -83,6 +90,26 @@ fn main() -> ExitCode {
                 },
                 Err(err) => {
                     eprintln!("puppetcraft-cli lipsync: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        CliCommand::Render { frame, out } => {
+            let mut session = Session::default();
+            let args = serde_json::json!({ "frame": frame, "path": out.to_string_lossy() });
+            match session.execute("scene.snapshot", &args) {
+                Ok(result) => match serde_json::to_string_pretty(&result) {
+                    Ok(json) => {
+                        println!("{json}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("puppetcraft-cli render: failed to serialize result: {err}");
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(err) => {
+                    eprintln!("puppetcraft-cli render: {err}");
                     ExitCode::FAILURE
                 }
             }

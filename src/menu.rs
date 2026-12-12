@@ -31,6 +31,14 @@ impl Default for MenuSettings {
 #[derive(Debug, Clone)]
 pub enum MenuAction {
     NewProject,
+    OpenProjectDialog,
+    SaveProjectDialog,
+    ImportPuppetDialog,
+    ComputeLipSyncDialog,
+    NewScene,
+    TakeSnapshotDialog,
+    AddMarker { stop: bool },
+    WorkArea(&'static str),
     Undo,
     Redo,
     SwitchWorkspace(WorkspaceKind),
@@ -57,7 +65,10 @@ pub fn draw_menu_bar(
                 actions.push(MenuAction::NewProject);
                 ui.close_menu();
             }
-            stub_item(ui, "Open Project...", "Ctrl+O", true, actions);
+            if shortcut_item(ui, "Open Project...", "Ctrl+O", true) {
+                actions.push(MenuAction::OpenProjectDialog);
+                ui.close_menu();
+            }
             ui.menu_button("Open Recent Project", |ui| {
                 stub_item(ui, "Starter Puppet Project", "", true, actions);
             });
@@ -67,14 +78,23 @@ pub fn draw_menu_bar(
             ui.separator();
             stub_item(ui, "Close", "Ctrl+W", true, actions);
             stub_item(ui, "Save Project (auto-saved)", "", false, actions);
-            stub_item(ui, "Save Project Version", "Ctrl+S", true, actions);
+            if shortcut_item(ui, "Save Project Version", "Ctrl+S", true) {
+                actions.push(MenuAction::SaveProjectDialog);
+                ui.close_menu();
+            }
             stub_item(ui, "Save Named Project Version...", "Ctrl+Alt+S", true, actions);
-            stub_item(ui, "Save Project As...", "Ctrl+Shift+S", true, actions);
+            if shortcut_item(ui, "Save Project As...", "Ctrl+Shift+S", true) {
+                actions.push(MenuAction::SaveProjectDialog);
+                ui.close_menu();
+            }
             ui.separator();
             stub_item(ui, "Open Puppet Builder...", "", true, actions);
             stub_item(ui, "Open Portrait Stylizer...", "", true, actions);
             ui.separator();
-            stub_item(ui, "Import...", "Ctrl+I", true, actions);
+            if shortcut_item(ui, "Import...", "Ctrl+I", true) {
+                actions.push(MenuAction::ImportPuppetDialog);
+                ui.close_menu();
+            }
             stub_item(ui, "Import Cycle...", "", true, actions);
             stub_item(ui, "Batch Import Transcripts for Lip Sync", "", false, actions);
             ui.menu_button("Export", |ui| {
@@ -122,13 +142,19 @@ pub fn draw_menu_bar(
 
         ui.menu_button("Scene", |ui| {
             ui.set_min_width(280.0);
-            stub_item(ui, "New Scene", "Ctrl+N", true, actions);
+            if shortcut_item(ui, "New Scene", "Ctrl+N", true) {
+                actions.push(MenuAction::NewScene);
+                ui.close_menu();
+            }
             ui.separator();
             stub_item(ui, "New Scene Camera", "Ctrl+Alt+Shift+C", true, actions);
             ui.separator();
             stub_item(ui, "Add to New Scene", "Ctrl+\\", true, actions);
             ui.separator();
-            stub_item(ui, "Take Snapshot", "Shift+F6", true, actions);
+            if shortcut_item(ui, "Take Snapshot", "Shift+F6", true) {
+                actions.push(MenuAction::TakeSnapshotDialog);
+                ui.close_menu();
+            }
             stub_item(ui, "Show Snapshot", "F6", false, actions);
             stub_item(ui, "Increase Snapshot Opacity", "Ctrl+Alt+=", false, actions);
             stub_item(ui, "Decrease Snapshot Opacity", "Ctrl+Alt+-", false, actions);
@@ -168,7 +194,10 @@ pub fn draw_menu_bar(
             stub_item(ui, "Move Selection Out to Playhead", "]", true, actions);
             stub_item(ui, "Sequence Takes...", "", true, actions);
             ui.separator();
-            stub_item(ui, "Compute Lip Sync Take from Scene Audio", "", true, actions);
+            if shortcut_item(ui, "Compute Lip Sync Take from Scene Audio", "", true) {
+                actions.push(MenuAction::ComputeLipSyncDialog);
+                ui.close_menu();
+            }
             stub_item(ui, "Compute Lip Sync Take from Audio and Transcript", "", true, actions);
             stub_item(ui, "Compute Head Movement from Speech", "", true, actions);
             ui.separator();
@@ -178,14 +207,32 @@ pub fn draw_menu_bar(
             ui.separator();
             stub_item(ui, "New Hold Take", "Ctrl+Alt+Shift+D", true, actions);
             ui.separator();
-            stub_item(ui, "Add Marker", "* (Num)", true, actions);
-            stub_item(ui, "Add Stop Marker", "Shift+* (Num)", true, actions);
+            if shortcut_item(ui, "Add Marker", "* (Num)", true) {
+                actions.push(MenuAction::AddMarker { stop: false });
+                ui.close_menu();
+            }
+            if shortcut_item(ui, "Add Stop Marker", "Shift+* (Num)", true) {
+                actions.push(MenuAction::AddMarker { stop: true });
+                ui.close_menu();
+            }
             ui.separator();
-            stub_item(ui, "Enable Work Area", "", true, actions);
-            stub_item(ui, "Set Work Area Start to Playhead", "Alt+I", true, actions);
-            stub_item(ui, "Set Work Area End to Playhead", "Alt+O", true, actions);
+            if shortcut_item(ui, "Enable Work Area", "", true) {
+                actions.push(MenuAction::WorkArea("toggle"));
+                ui.close_menu();
+            }
+            if shortcut_item(ui, "Set Work Area Start to Playhead", "Alt+I", true) {
+                actions.push(MenuAction::WorkArea("set_start"));
+                ui.close_menu();
+            }
+            if shortcut_item(ui, "Set Work Area End to Playhead", "Alt+O", true) {
+                actions.push(MenuAction::WorkArea("set_end"));
+                ui.close_menu();
+            }
             stub_item(ui, "Set Work Area to Selection", "Alt+/", true, actions);
-            stub_item(ui, "Advance Work Area", "Ctrl+4", true, actions);
+            if shortcut_item(ui, "Advance Work Area", "Ctrl+4", true) {
+                actions.push(MenuAction::WorkArea("advance"));
+                ui.close_menu();
+            }
             ui.separator();
             stub_item(ui, "Clear", "", false, actions);
             stub_item(ui, "Ripple Delete", "", false, actions);
