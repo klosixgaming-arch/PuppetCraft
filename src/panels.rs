@@ -1,11 +1,13 @@
-use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, Stroke, Vec2, WidgetText};
+use std::collections::HashMap;
+
+use eframe::egui::{self, Color32, ColorImage, CornerRadius, Margin, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2, WidgetText};
 use egui_dock::TabViewer;
 use puppetcraft_capture::FacePose;
 use puppetcraft_doc::{MarkerKind, Take, TakePayload, TrackKind};
 use puppetcraft_engine::Session;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
-use puppetcraft_rig::{BreathingParams, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, solve_two_bone_ik};
+use puppetcraft_rig::{BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, solve_two_bone_ik};
 
 use crate::theme;
 use crate::workspace::{PanelId, WorkspaceKind};
@@ -53,6 +55,8 @@ pub struct PanelState {
     pub controls_generated: bool,
     pub trigger_runtime: TriggerRuntime,
     pub dragger_target: Option<GeomVec2>,
+    pub selected_layer_id: Option<String>,
+    pub layer_textures: HashMap<String, TextureHandle>,
     pub track_behaviors: Vec<(&'static str, bool, bool)>,
     pub status_message: Option<String>,
 }
@@ -85,6 +89,8 @@ impl Default for PanelState {
             controls_generated: false,
             trigger_runtime: TriggerRuntime::new(),
             dragger_target: None,
+            selected_layer_id: None,
+            layer_textures: HashMap::new(),
             track_behaviors: vec![
                 ("Dragger", true, true),
                 ("Eye Gaze", true, false),
@@ -400,12 +406,40 @@ impl StudioTabViewer<'_> {
             egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(6)).show(ui, |ui| {
                 search_box(ui, &mut self.state.rig_search, "Search layers...");
                 ui.add_space(6.0);
-                if let Some(ref p) = puppet {
-                    ui.label(egui::RichText::new(format!("♟  {}", p.name)).color(theme::TEXT_PRIMARY).size(12.0).strong());
-                    ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        draw_layer_tree(ui, &p.root, 0);
-                    });
+                if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                    if let Some(p) = scene.puppets.first_mut() {
+                        ui.label(egui::RichText::new(format!("♟  {}", p.name)).color(theme::TEXT_PRIMARY).size(12.0).strong());
+                        ui.separator();
+                        egui::ScrollArea::vertical().max_height(ui.available_height() - 88.0).show(ui, |ui| {
+                            draw_layer_tree(ui, &mut p.root, 0, &mut self.state.selected_layer_id);
+                        });
+                        if let Some(sel_id) = self.state.selected_layer_id.clone() {
+                            if let Some(layer) = find_layer_mut(&mut p.root, &sel_id) {
+                                ui.separator();
+                                ui.label(egui::RichText::new(format!("Tags: {}", layer.name)).color(theme::TEXT_MUTED).size(10.5));
+                                ui.horizontal_wrapped(|ui| {
+                                    for (tag, label) in [
+                                        (PartTag::Head, "Head"),
+                                        (PartTag::Mouth, "Mouth"),
+                                        (PartTag::LeftEye, "L Eye"),
+                                        (PartTag::RightEye, "R Eye"),
+                                        (PartTag::Torso, "Torso"),
+                                        (PartTag::LeftArm, "L Arm"),
+                                        (PartTag::RightArm, "R Arm"),
+                                    ] {
+                                        let has = layer.tags.contains(&tag);
+                                        if ui.selectable_label(has, egui::RichText::new(label).size(10.5)).clicked() {
+                                            if has {
+                                                layer.tags.retain(|t| *t != tag);
+                                            } else {
+                                                layer.add_tag(tag);
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
                 }
             });
         });
@@ -446,18 +480,24 @@ impl StudioTabViewer<'_> {
             let painter = ui.painter_at(rect);
             let scale = rect.height().min(rect.width()) * 0.36;
             draw_checkerboard(&painter, rect);
-            draw_clean_room_puppet(
-                &painter,
-                &PuppetDrawParams {
-                    center: rect.center(),
-                    scale,
-                    pose: self.pose,
-                    viseme: self.viseme,
-                    dragger: None,
-                    stretchiness: 0.0,
-                    time_sec: 0.0,
-                },
-            );
+            if let Some(ref p) = puppet {
+                if has_any_pixels(&p.root) {
+                    draw_raster_puppet(ui.ctx(), &painter, rect, p, self.pose, &self.state.trigger_runtime, &mut self.state.layer_textures);
+                } else {
+                    draw_clean_room_puppet(
+                        &painter,
+                        &PuppetDrawParams {
+                            center: rect.center(),
+                            scale,
+                            pose: self.pose,
+                            viseme: self.viseme,
+                            dragger: None,
+                            stretchiness: 0.0,
+                            time_sec: 0.0,
+                        },
+                    );
+                }
+            }
 
             if resp.clicked() {
                 if let Some(pos) = resp.interact_pointer_pos() {
@@ -594,18 +634,33 @@ impl StudioTabViewer<'_> {
             let evaluated = self.session.document.evaluate(self.state.playhead_frame as u64, *self.pose, self.viseme);
             let time_sec = self.state.playhead_frame / 24.0;
             let stretch = (self.state.stretchiness / 100.0).clamp(0.0, 1.0);
-            draw_clean_room_puppet(
-                &painter,
-                &PuppetDrawParams {
-                    center: puppet_center,
-                    scale: puppet_scale,
-                    pose: &evaluated.pose,
-                    viseme: evaluated.viseme,
-                    dragger: self.state.dragger_target,
-                    stretchiness: stretch,
-                    time_sec,
-                },
-            );
+            let active_puppet = self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()).cloned();
+            if let Some(ref p) = active_puppet {
+                if has_any_pixels(&p.root) {
+                    draw_raster_puppet(
+                        ui.ctx(),
+                        &painter,
+                        stage_rect,
+                        p,
+                        &evaluated.pose,
+                        &self.state.trigger_runtime,
+                        &mut self.state.layer_textures,
+                    );
+                } else {
+                    draw_clean_room_puppet(
+                        &painter,
+                        &PuppetDrawParams {
+                            center: puppet_center,
+                            scale: puppet_scale,
+                            pose: &evaluated.pose,
+                            viseme: evaluated.viseme,
+                            dragger: self.state.dragger_target,
+                            stretchiness: stretch,
+                            time_sec,
+                        },
+                    );
+                }
+            }
             painter.rect_stroke(stage_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::BORDER_SUBTLE), egui::StrokeKind::Inside);
         });
     }
@@ -952,17 +1007,97 @@ fn property_slider_row(ui: &mut egui::Ui, label: &str, value: &mut f32, range: s
     });
 }
 
-fn draw_layer_tree(ui: &mut egui::Ui, layer: &PuppetLayer, depth: usize) {
+fn draw_layer_tree(ui: &mut egui::Ui, layer: &mut PuppetLayer, depth: usize, selected_id: &mut Option<String>) {
     ui.horizontal(|ui| {
         ui.add_space(depth as f32 * 14.0);
         let eye = if layer.visible { "👁" } else { "·" };
-        ui.label(egui::RichText::new(eye).color(theme::TEXT_MUTED).size(11.0));
-        let crown = if !layer.tags.is_empty() { "♛" } else { " " };
-        ui.label(egui::RichText::new(crown).color(theme::TEXT_MUTED).size(10.5));
-        ui.label(egui::RichText::new(&layer.name).color(theme::TEXT_PRIMARY).size(11.5));
+        let eye_color = if layer.visible { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
+        if ui.small_button(egui::RichText::new(eye).color(eye_color).size(11.0)).on_hover_text("Toggle Visibility").clicked() {
+            layer.visible = !layer.visible;
+        }
+        let crown_color = if layer.independent { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_DISABLED };
+        if ui.small_button(egui::RichText::new("♛").color(crown_color).size(10.5)).on_hover_text("Toggle Independence").clicked() {
+            layer.independent = !layer.independent;
+        }
+        let is_selected = selected_id.as_deref() == Some(layer.id.as_str());
+        let name_color = if is_selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY };
+        if ui.add(egui::Label::new(egui::RichText::new(&layer.name).color(name_color).size(11.5)).sense(egui::Sense::click())).clicked() {
+            *selected_id = Some(layer.id.clone());
+        }
     });
+    for child in &mut layer.children {
+        draw_layer_tree(ui, child, depth + 1, selected_id);
+    }
+}
+
+fn find_layer_mut<'a>(layer: &'a mut PuppetLayer, id: &str) -> Option<&'a mut PuppetLayer> {
+    if layer.id == id {
+        return Some(layer);
+    }
+    for child in &mut layer.children {
+        if let Some(found) = find_layer_mut(child, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn has_any_pixels(layer: &PuppetLayer) -> bool {
+    layer.pixels.is_some() || layer.children.iter().any(has_any_pixels)
+}
+
+struct RasterContext<'a> {
+    ctx: &'a egui::Context,
+    painter: &'a egui::Painter,
+    origin: Pos2,
+    scale: f32,
+    swap_sets: &'a [puppetcraft_rig::SwapSet],
+    pose: &'a FacePose,
+    triggers: &'a TriggerRuntime,
+    textures: &'a mut HashMap<String, TextureHandle>,
+}
+
+fn draw_raster_puppet(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    target_rect: Rect,
+    puppet: &Puppet,
+    pose: &FacePose,
+    triggers: &TriggerRuntime,
+    textures: &mut HashMap<String, TextureHandle>,
+) {
+    let canvas = puppet.canvas_size.unwrap_or(GeomVec2::new(512.0, 512.0));
+    let scale = (target_rect.width() / canvas.x.max(1.0)).min(target_rect.height() / canvas.y.max(1.0)) * 0.9;
+    let draw_w = canvas.x * scale;
+    let draw_h = canvas.y * scale;
+    let origin = Pos2::new(target_rect.center().x - draw_w * 0.5, target_rect.center().y - draw_h * 0.5);
+    let mut rctx = RasterContext { ctx, painter, origin, scale, swap_sets: &puppet.swap_sets, pose, triggers, textures };
+    draw_raster_layer(&mut rctx, &puppet.root);
+}
+
+fn draw_raster_layer(rctx: &mut RasterContext<'_>, layer: &PuppetLayer) {
+    let visible = rctx.triggers.resolve_layer_visibility(rctx.swap_sets, &layer.id, layer.visible);
+    if !visible || layer.opacity <= 0.0 {
+        return;
+    }
+    if let Some(ref pix) = layer.pixels {
+        let key = format!("{}-{}x{}", layer.id, pix.width, pix.height);
+        let handle = rctx.textures.entry(key.clone()).or_insert_with(|| {
+            let img = ColorImage::from_rgba_unmultiplied([pix.width as usize, pix.height as usize], &pix.rgba);
+            rctx.ctx.load_texture(key, img, TextureOptions::LINEAR)
+        });
+        let bounds =
+            layer.bounds.unwrap_or(puppetcraft_geom::Rect::from_min_size(GeomVec2::ZERO, GeomVec2::new(pix.width as f32, pix.height as f32)));
+        let dx = if layer.tags.contains(&PartTag::Head) { rctx.pose.head_offset.x * 24.0 } else { 0.0 };
+        let dy = if layer.tags.contains(&PartTag::Head) { rctx.pose.head_offset.y * 24.0 } else { 0.0 };
+        let min = Pos2::new(rctx.origin.x + bounds.min.x * rctx.scale + dx, rctx.origin.y + bounds.min.y * rctx.scale + dy);
+        let max = Pos2::new(rctx.origin.x + bounds.max.x * rctx.scale + dx, rctx.origin.y + bounds.max.y * rctx.scale + dy);
+        let alpha = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        rctx.painter.image(handle.id(), Rect::from_min_max(min, max), uv, Color32::from_rgba_unmultiplied(255, 255, 255, alpha));
+    }
     for child in &layer.children {
-        draw_layer_tree(ui, child, depth + 1);
+        draw_raster_layer(rctx, child);
     }
 }
 
