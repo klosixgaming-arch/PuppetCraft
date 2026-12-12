@@ -7,7 +7,9 @@ use puppetcraft_doc::{MarkerKind, Take, TakePayload, TrackKind};
 use puppetcraft_engine::Session;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
-use puppetcraft_rig::{BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, solve_two_bone_ik};
+use puppetcraft_rig::{
+    BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, WalkParams, sample_walk_cycle, solve_two_bone_ik,
+};
 
 use crate::theme;
 use crate::workspace::{PanelId, WorkspaceKind};
@@ -55,6 +57,9 @@ pub struct PanelState {
     pub controls_generated: bool,
     pub trigger_runtime: TriggerRuntime,
     pub dragger_target: Option<GeomVec2>,
+    pub walk_x: f32,
+    pub walk_dir: f32,
+    pub walk_time: f32,
     pub selected_layer_id: Option<String>,
     pub layer_textures: HashMap<String, TextureHandle>,
     pub track_behaviors: Vec<(&'static str, bool, bool)>,
@@ -89,6 +94,9 @@ impl Default for PanelState {
             controls_generated: false,
             trigger_runtime: TriggerRuntime::new(),
             dragger_target: None,
+            walk_x: 0.0,
+            walk_dir: 0.0,
+            walk_time: 0.0,
             selected_layer_id: None,
             layer_textures: HashMap::new(),
             track_behaviors: vec![
@@ -110,8 +118,8 @@ impl Default for PanelState {
 pub struct StudioTabViewer<'a> {
     pub workspace: WorkspaceKind,
     pub session: &'a mut Session,
-    pub pose: &'a FacePose,
-    pub viseme: Viseme,
+    pub pose: &'a mut FacePose,
+    pub viseme: &'a mut Viseme,
     pub state: &'a mut PanelState,
 }
 
@@ -490,10 +498,12 @@ impl StudioTabViewer<'_> {
                             center: rect.center(),
                             scale,
                             pose: self.pose,
-                            viseme: self.viseme,
+                            viseme: *self.viseme,
                             dragger: None,
                             stretchiness: 0.0,
                             time_sec: 0.0,
+                            walk_dir: 0.0,
+                            walk_time: 0.0,
                         },
                     );
                 }
@@ -608,7 +618,9 @@ impl StudioTabViewer<'_> {
                 stage_w = stage_h * aspect;
             }
             let stage_rect = Rect::from_center_size(avail.center(), Vec2::new(stage_w, stage_h));
-            let puppet_center = Pos2::new(stage_rect.center().x + stage_w * 0.06, stage_rect.center().y + stage_h * 0.04);
+            let walk_pose = sample_walk_cycle(self.state.walk_time, self.state.walk_dir, WalkParams::default());
+            let puppet_center =
+                Pos2::new(stage_rect.center().x + stage_w * 0.06 + self.state.walk_x, stage_rect.center().y + stage_h * 0.04 + walk_pose.body_bob_y);
             let puppet_scale = stage_h * 0.36;
 
             if stage_resp.dragged() {
@@ -631,7 +643,7 @@ impl StudioTabViewer<'_> {
             );
             painter.rect_filled(pond, CornerRadius::same(18), Color32::from_rgb(0x5B, 0x82, 0xA4));
 
-            let evaluated = self.session.document.evaluate(self.state.playhead_frame as u64, *self.pose, self.viseme);
+            let evaluated = self.session.document.evaluate(self.state.playhead_frame as u64, *self.pose, *self.viseme);
             let time_sec = self.state.playhead_frame / 24.0;
             let stretch = (self.state.stretchiness / 100.0).clamp(0.0, 1.0);
             let active_puppet = self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()).cloned();
@@ -657,6 +669,8 @@ impl StudioTabViewer<'_> {
                             dragger: self.state.dragger_target,
                             stretchiness: stretch,
                             time_sec,
+                            walk_dir: self.state.walk_dir,
+                            walk_time: self.state.walk_time,
                         },
                     );
                 }
@@ -855,7 +869,10 @@ impl StudioTabViewer<'_> {
                         )
                         .clicked()
                     {
-                        self.state.status_message = Some("Webcam face calibration is not yet implemented.".to_owned());
+                        *self.pose = FacePose::neutral();
+                        *self.viseme = Viseme::Neutral;
+                        self.state.walk_x = 0.0;
+                        self.state.status_message = Some("Calibrated face pose and stage position to neutral.".to_owned());
                     }
                     ui.add_space(6.0);
                     let cam_color = if self.state.camera_enabled { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_MUTED };
@@ -871,14 +888,39 @@ impl StudioTabViewer<'_> {
         });
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
-            ui.centered_and_justified(|ui| {
+            egui::Frame::NONE.inner_margin(Margin::same(8)).show(ui, |ui| {
                 let status = match (self.state.camera_enabled, self.state.mic_enabled) {
-                    (true, true) => "Camera & Mic armed (capture driver pending)",
+                    (true, true) => "Live Input: Interactive Pose & Lip-Sync",
                     (true, false) => "Camera armed · Mic muted",
                     (false, true) => "Camera off · Mic armed",
                     (false, false) => "Camera & Mic off",
                 };
-                ui.label(egui::RichText::new(status).color(theme::TEXT_MUTED).size(11.5));
+                ui.label(egui::RichText::new(status).color(theme::TEXT_MUTED).size(11.0));
+                ui.add_space(4.0);
+                if self.state.camera_enabled {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Head X").color(theme::TEXT_MUTED).size(10.5));
+                        ui.add(egui::Slider::new(&mut self.pose.head_offset.x, -1.0..=1.0).show_value(false));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Head Y").color(theme::TEXT_MUTED).size(10.5));
+                        ui.add(egui::Slider::new(&mut self.pose.head_offset.y, -1.0..=1.0).show_value(false));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Gaze X").color(theme::TEXT_MUTED).size(10.5));
+                        ui.add(egui::Slider::new(&mut self.pose.gaze.x, -1.0..=1.0).show_value(false));
+                    });
+                }
+                if self.state.mic_enabled {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (v, label) in [(Viseme::Neutral, "—"), (Viseme::Ah, "Ah"), (Viseme::Oh, "Oh"), (Viseme::Ee, "Ee"), (Viseme::S, "S")] {
+                            if ui.selectable_label(*self.viseme == v, egui::RichText::new(label).size(10.5)).clicked() {
+                                *self.viseme = v;
+                            }
+                        }
+                    });
+                }
             });
         });
     }
@@ -1124,6 +1166,8 @@ struct PuppetDrawParams<'a> {
     dragger: Option<GeomVec2>,
     stretchiness: f32,
     time_sec: f32,
+    walk_dir: f32,
+    walk_time: f32,
 }
 
 fn draw_clean_room_puppet(painter: &egui::Painter, p: &PuppetDrawParams<'_>) {
@@ -1132,11 +1176,21 @@ fn draw_clean_room_puppet(painter: &egui::Painter, p: &PuppetDrawParams<'_>) {
     let pose = p.pose;
     let viseme = p.viseme;
     let (breath_scale, breath_dy) = BreathingParams::default().sample(p.time_sec);
+    let walk = sample_walk_cycle(p.walk_time, p.walk_dir, WalkParams::default());
     let head_center = Pos2::new(center.x + pose.head_offset.x * 20.0, center.y - scale * 0.32 + pose.head_offset.y * 20.0 + breath_dy * 0.5);
     let torso_rect = Rect::from_center_size(
         Pos2::new(center.x, center.y + scale * 0.45 + breath_dy),
         Vec2::new(scale * 0.9 * breath_scale, scale * 0.95 * breath_scale),
     );
+
+    // Articulated walk-cycle legs
+    let leg_len = scale * 0.55;
+    let leg_stroke = Stroke::new((scale * 0.14).max(5.0), Color32::from_rgb(0x2E, 0x5B, 0xA8));
+    let hip_y = torso_rect.max.y - 4.0;
+    for (hip_x, angle) in [(torso_rect.center().x - scale * 0.2, walk.left_leg_rad), (torso_rect.center().x + scale * 0.2, walk.right_leg_rad)] {
+        let foot = Pos2::new(hip_x + angle.sin() * leg_len, hip_y + angle.cos() * leg_len);
+        painter.line_segment([Pos2::new(hip_x, hip_y), foot], leg_stroke);
+    }
 
     // Articulated 2-bone IK arm driven by stage Dragger
     let shoulder = GeomVec2::new(torso_rect.max.x - 4.0, torso_rect.min.y + scale * 0.14);
