@@ -15,9 +15,14 @@ struct Cli {
 enum CliCommand {
     /// List registered engine commands as JSON.
     Commands,
-    /// Import a layered PSD artwork file and print the resulting rig summary as JSON.
+    /// Import a layered PSD or SVG artwork file and print the resulting rig summary as JSON.
     Import {
-        /// Path to a `.psd` file.
+        /// Path to a `.psd` or `.svg` file.
+        path: PathBuf,
+    },
+    /// Compute a Lip Sync viseme take from a WAV or AIFF audio file and print the summary as JSON.
+    Lipsync {
+        /// Path to a `.wav` or `.aiff` file.
         path: PathBuf,
     },
     /// Start the MCP automation entry point (requires explicit read and write roots).
@@ -58,6 +63,26 @@ fn main() -> ExitCode {
                 },
                 Err(err) => {
                     eprintln!("puppetcraft-cli import: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        CliCommand::Lipsync { path } => {
+            let mut session = Session::default();
+            let args = serde_json::json!({ "path": path.to_string_lossy() });
+            match session.execute("lipsync.compute", &args) {
+                Ok(result) => match serde_json::to_string_pretty(&result) {
+                    Ok(json) => {
+                        println!("{json}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("puppetcraft-cli lipsync: failed to serialize result: {err}");
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(err) => {
+                    eprintln!("puppetcraft-cli lipsync: {err}");
                     ExitCode::FAILURE
                 }
             }

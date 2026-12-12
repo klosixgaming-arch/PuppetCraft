@@ -1,4 +1,5 @@
 pub mod psd;
+pub mod svg;
 
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,8 @@ pub enum ImportError {
     UnsupportedFormat,
     #[error("invalid PSD header or structure: {0}")]
     InvalidPsd(String),
+    #[error("invalid SVG artwork: {0}")]
+    InvalidSvg(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,14 +26,30 @@ pub struct ImportedPuppet {
     pub warnings: Vec<String>,
 }
 
-/// Auto-detect and import a supported layered artwork file (currently `8BPS` v1 PSD).
+/// Auto-detect and import a supported layered artwork file (`8BPS` v1 PSD or W3C SVG).
 pub fn import_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
-    if bytes.starts_with(b"8BPS") { import_psd_bytes(default_name, bytes) } else { Err(ImportError::UnsupportedFormat) }
+    if bytes.starts_with(b"8BPS") {
+        import_psd_bytes(default_name, bytes)
+    } else if looks_like_svg(bytes) {
+        import_svg_bytes(default_name, bytes)
+    } else {
+        Err(ImportError::UnsupportedFormat)
+    }
 }
 
 /// Import a layered PSD file (`8BPS` v1 public specification) and auto-tag its layer hierarchy.
 pub fn import_psd_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
     psd::parse_psd_puppet(default_name, bytes)
+}
+
+/// Import a layered SVG file (W3C SVG public specification) and auto-tag its `<g>` hierarchy.
+pub fn import_svg_bytes(default_name: &str, bytes: &[u8]) -> Result<ImportedPuppet, ImportError> {
+    svg::parse_svg_puppet(default_name, bytes)
+}
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let prefix_len = bytes.len().min(512);
+    std::str::from_utf8(&bytes[..prefix_len]).is_ok_and(|s| s.contains("<svg"))
 }
 
 /// Strip common independence prefix (`+`) from a layer name and return `(clean_name, independent)`.

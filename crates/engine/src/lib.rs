@@ -1,9 +1,18 @@
 use std::path::{Path, PathBuf};
 
-use puppetcraft_doc::{Document, Scene};
+use puppetcraft_doc::{Document, Scene, Take, TakePayload, Timeline, TrackKind};
+use puppetcraft_lipsync::{LipSyncError, compute_viseme_track, decode_audio_auto};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+const PROJECT_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ProjectEnvelope {
+    format_version: u32,
+    document: Document,
+}
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -17,6 +26,10 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
     #[error("puppet import error: {0}")]
     Import(#[from] ImportError),
+    #[error("lip-sync audio error: {0}")]
+    LipSync(#[from] LipSyncError),
+    #[error("unsupported project format version: {0}")]
+    UnsupportedProjectVersion(u32),
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
 }
@@ -82,9 +95,24 @@ impl Session {
             },
             CommandSpec { id: "doc.rename".to_owned(), label: "Rename Project".to_owned(), description: "Update the document title.".to_owned() },
             CommandSpec {
+                id: "doc.save".to_owned(),
+                label: "Save Project".to_owned(),
+                description: "Save the active project as a .puppetcraft JSON file.".to_owned(),
+            },
+            CommandSpec {
+                id: "doc.open".to_owned(),
+                label: "Open Project".to_owned(),
+                description: "Open a .puppetcraft JSON project file.".to_owned(),
+            },
+            CommandSpec {
                 id: "puppet.import".to_owned(),
                 label: "Import Puppet".to_owned(),
-                description: "Import a layered PSD artwork file into the active scene.".to_owned(),
+                description: "Import a layered PSD or SVG artwork file into the active scene.".to_owned(),
+            },
+            CommandSpec {
+                id: "lipsync.compute".to_owned(),
+                label: "Compute Lip Sync Take".to_owned(),
+                description: "Analyze a WAV or AIFF audio file and append a Lip Sync viseme take.".to_owned(),
             },
             CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
             CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
@@ -103,6 +131,69 @@ impl Session {
                 self.push_undo();
                 self.document.title = title.to_owned();
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title }))
+            }
+            "doc.save" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let path = Path::new(path_str);
+                self.access.check_write(path)?;
+                let envelope = ProjectEnvelope { format_version: PROJECT_FORMAT_VERSION, document: self.document.clone() };
+                let json = serde_json::to_vec_pretty(&envelope)?;
+                std::fs::write(path, json)?;
+                Ok(serde_json::json!({ "ok": true, "path": path_str, "format_version": PROJECT_FORMAT_VERSION }))
+            }
+            "doc.open" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let path = Path::new(path_str);
+                self.access.check_read(path)?;
+                let bytes = std::fs::read(path)?;
+                let envelope: ProjectEnvelope = serde_json::from_slice(&bytes)?;
+                if envelope.format_version != PROJECT_FORMAT_VERSION {
+                    return Err(EngineError::UnsupportedProjectVersion(envelope.format_version));
+                }
+                self.push_undo();
+                self.document = envelope.document;
+                Ok(serde_json::json!({ "ok": true, "title": self.document.title, "scenes": self.document.scenes.len() }))
+            }
+            "lipsync.compute" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let path = Path::new(path_str);
+                self.access.check_read(path)?;
+                let bytes = std::fs::read(path)?;
+                let audio = decode_audio_auto(&bytes)?;
+                let fps = self.document.scenes.get(self.document.active_scene).map_or(24.0, |s| s.fps);
+                let keys = compute_viseme_track(&audio, fps);
+                let end_frame = keys.last().map_or(1, |k| k.frame + 1);
+                let key_count = keys.len();
+                let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Audio").to_owned();
+
+                self.push_undo();
+                if self.document.scenes.is_empty() {
+                    self.document.scenes.push(Scene {
+                        id: "scene-1".to_owned(),
+                        name: "Stage 1".to_owned(),
+                        width: 1280,
+                        height: 720,
+                        fps,
+                        puppets: Vec::new(),
+                        timeline: Timeline::default(),
+                    });
+                    self.document.active_scene = 0;
+                }
+                let idx = self.document.active_scene.min(self.document.scenes.len() - 1);
+                let take_id = format!("take-lipsync-{}", self.document.scenes[idx].timeline.takes.len() + 1);
+                self.document.scenes[idx].timeline.takes.push(Take {
+                    id: take_id.clone(),
+                    track: TrackKind::LipSync,
+                    name: format!("Lip Sync ({label})"),
+                    start_frame: 0,
+                    end_frame,
+                    blend_in_frames: 0,
+                    blend_out_frames: 0,
+                    muted: false,
+                    locked: false,
+                    payload: TakePayload::LipSync(keys),
+                });
+                Ok(serde_json::json!({ "ok": true, "take_id": take_id, "viseme_keys": key_count, "end_frame": end_frame }))
             }
             "puppet.import" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;

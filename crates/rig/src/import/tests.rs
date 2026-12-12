@@ -109,7 +109,32 @@ fn psd_importer_reconstructs_hierarchy_independence_and_tags() {
 }
 
 #[test]
+fn svg_importer_reconstructs_nested_groups_and_tags() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900">
+        <g id="Head">
+            <g id="+Left Pupil" opacity="0.9"/>
+            <g id="Neutral Mouth" display="none"/>
+        </g>
+        <g id="+Right Arm"/>
+    </svg>"#;
+
+    let imported = import_bytes("VectorHero", svg).expect("valid synthetic SVG");
+    assert_eq!(imported.canvas_size, Vec2::new(600.0, 900.0));
+    assert_eq!(imported.puppet.root.children.len(), 2);
+
+    let head = &imported.puppet.root.children[0];
+    assert_eq!(head.name, "Head");
+    assert!(head.tags.contains(&PartTag::Head));
+    assert_eq!(head.children.len(), 2);
+    assert!(head.children[0].independent);
+    assert!(head.children[0].tags.contains(&PartTag::LeftPupil));
+    assert!(!head.children[1].visible);
+    assert!(head.children[1].tags.contains(&PartTag::NeutralMouth));
+}
+
+#[test]
 fn unsupported_and_truncated_inputs_return_errors_without_panicking() {
     assert!(import_bytes("Bad", b"NOT_A_SUPPORTED_FORMAT").is_err());
     assert!(import_psd_bytes("Truncated", b"8BPS\x00\x01").is_err());
+    assert!(import_svg_bytes("NotSvg", b"<html></html>").is_err());
 }
