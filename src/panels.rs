@@ -4,7 +4,7 @@ use puppetcraft_capture::FacePose;
 use puppetcraft_doc::{MarkerKind, TrackKind};
 use puppetcraft_engine::Session;
 use puppetcraft_lipsync::Viseme;
-use puppetcraft_rig::PuppetLayer;
+use puppetcraft_rig::{PuppetLayer, TriggerDef, TriggerRuntime};
 
 use crate::theme;
 use crate::workspace::{PanelId, WorkspaceKind};
@@ -46,6 +46,9 @@ pub struct PanelState {
     pub auto_sync_artwork: bool,
     pub camera_enabled: bool,
     pub mic_enabled: bool,
+    pub controls_generated: bool,
+    pub trigger_runtime: TriggerRuntime,
+    pub track_behaviors: Vec<(&'static str, bool, bool)>,
     pub status_message: Option<String>,
 }
 
@@ -71,6 +74,19 @@ impl Default for PanelState {
             auto_sync_artwork: true,
             camera_enabled: true,
             mic_enabled: true,
+            controls_generated: false,
+            trigger_runtime: TriggerRuntime::new(),
+            track_behaviors: vec![
+                ("Dragger", true, true),
+                ("Eye Gaze", true, false),
+                ("Face", true, false),
+                ("Limb IK", true, true),
+                ("Lip Sync", true, true),
+                ("Physics", true, false),
+                ("Transform", true, false),
+                ("Triggers", true, true),
+                ("Walk", true, true),
+            ],
             status_message: None,
         }
     }
@@ -210,21 +226,102 @@ impl StudioTabViewer<'_> {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("🎹  {puppet_name}")).color(theme::TEXT_PRIMARY).size(12.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("+").on_hover_text("Create Trigger (not yet implemented)").clicked() {
-                        self.state.status_message = Some("Trigger creation is not yet implemented.".to_owned());
+                    if ui.small_button("+").on_hover_text("Add Trigger to Active Swap Set").clicked() {
+                        if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                            if let Some(puppet) = scene.puppets.first_mut() {
+                                if let Some(set) = puppet.swap_sets.first_mut() {
+                                    let idx = set.triggers.len() + 1;
+                                    set.triggers.push(TriggerDef {
+                                        id: format!("trig-custom-{idx}"),
+                                        name: format!("Trigger {idx}"),
+                                        key: Some(idx.to_string()),
+                                        latch: true,
+                                        target_layer_ids: Vec::new(),
+                                    });
+                                }
+                            }
+                        }
                     }
                 });
             });
             ui.add_space(4.0);
             search_box(ui, &mut self.state.triggers_search, "Search triggers...");
-            ui.centered_and_justified(|ui| {
-                ui.label(egui::RichText::new("Drop layers, replays, or audio here to create triggers.").color(theme::TEXT_MUTED).size(11.5));
+            ui.add_space(6.0);
+
+            let filter = self.state.triggers_search.to_ascii_lowercase();
+            let swap_sets_snapshot = self
+                .session
+                .document
+                .scenes
+                .get(self.session.document.active_scene)
+                .and_then(|s| s.puppets.first())
+                .map(|p| p.swap_sets.clone())
+                .unwrap_or_default();
+
+            if swap_sets_snapshot.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(egui::RichText::new("Drop layers, replays, or audio here to create triggers.").color(theme::TEXT_MUTED).size(11.5));
+                });
+                return;
+            }
+
+            let mut latch_toggle: Option<(usize, usize)> = None;
+            let mut fire_id: Option<String> = None;
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (set_idx, set) in swap_sets_snapshot.iter().enumerate() {
+                    egui::CollapsingHeader::new(format!("⇄  {}", set.name)).default_open(true).show(ui, |ui| {
+                        for (trig_idx, trig) in set.triggers.iter().enumerate() {
+                            if !filter.is_empty() && !trig.name.to_ascii_lowercase().contains(&filter) {
+                                continue;
+                            }
+                            let active = self.state.trigger_runtime.is_trigger_active(&swap_sets_snapshot, &trig.id);
+                            ui.horizontal(|ui| {
+                                let dot = if active { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_DISABLED };
+                                if ui.small_button(egui::RichText::new("●").color(dot)).clicked() {
+                                    fire_id = Some(trig.id.clone());
+                                }
+                                let key_text = trig.key.as_deref().unwrap_or("—");
+                                ui.label(egui::RichText::new(format!("[{key_text}]")).color(theme::ACCENT_BLUE_TEXT).monospace().size(11.0));
+                                ui.label(egui::RichText::new(&trig.name).color(theme::TEXT_PRIMARY).size(11.5));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let mut latch = trig.latch;
+                                    if ui.checkbox(&mut latch, "Latch").changed() {
+                                        latch_toggle = Some((set_idx, trig_idx));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                }
             });
+
+            if let Some(id) = fire_id {
+                self.state.trigger_runtime.press(&swap_sets_snapshot, &id);
+            }
+            if let Some((si, ti)) = latch_toggle {
+                if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                    if let Some(puppet) = scene.puppets.first_mut() {
+                        if let Some(trig) = puppet.swap_sets.get_mut(si).and_then(|s| s.triggers.get_mut(ti)) {
+                            trig.latch = !trig.latch;
+                        }
+                    }
+                }
+            }
         });
     }
 
     fn draw_controls_panel(&mut self, ui: &mut egui::Ui) {
         let puppet_name = self.active_puppet_name();
+        let swap_sets = self
+            .session
+            .document
+            .scenes
+            .get(self.session.document.active_scene)
+            .and_then(|s| s.puppets.first())
+            .map(|p| p.swap_sets.clone())
+            .unwrap_or_default();
+
         egui::Frame::NONE.inner_margin(Margin::same(8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (tab, label) in [(ControlsSubTab::Perform, "Perform"), (ControlsSubTab::Layout, "Layout")] {
@@ -243,9 +340,45 @@ impl StudioTabViewer<'_> {
                 }
             });
             ui.separator();
-            ui.centered_and_justified(|ui| {
-                if theme::pill_button(ui, &format!("Generate Controls for \"{puppet_name}\"")).clicked() {
-                    self.state.status_message = Some("Automatic control panel generation is not yet implemented.".to_owned());
+
+            if !self.state.controls_generated {
+                ui.centered_and_justified(|ui| {
+                    if theme::pill_button(ui, &format!("Generate Controls for \"{puppet_name}\"")).clicked() {
+                        self.state.controls_generated = true;
+                        self.state.status_message = Some(format!("Generated live controls for \"{puppet_name}\"."));
+                    }
+                });
+                return;
+            }
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for set in &swap_sets {
+                    ui.label(egui::RichText::new(&set.name).color(theme::TEXT_MUTED).size(11.0).strong());
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for trig in &set.triggers {
+                            let active = self.state.trigger_runtime.is_trigger_active(&swap_sets, &trig.id);
+                            let fill = if active { theme::ACCENT_BLUE } else { theme::BG_SUBHEADER };
+                            let stroke =
+                                if active { Stroke::new(1.5_f32, theme::ACCENT_BLUE_TEXT) } else { Stroke::new(1.0_f32, theme::BORDER_SUBTLE) };
+                            let label = match &trig.key {
+                                Some(k) => format!("[{k}] {}", trig.name),
+                                None => trig.name.clone(),
+                            };
+                            let resp = ui.add(
+                                egui::Button::new(egui::RichText::new(label).color(Color32::WHITE).size(11.5))
+                                    .fill(fill)
+                                    .stroke(stroke)
+                                    .min_size(Vec2::new(88.0, 34.0)),
+                            );
+                            if resp.clicked() {
+                                self.state.trigger_runtime.press(&swap_sets, &trig.id);
+                            } else if !trig.latch && resp.drag_stopped() {
+                                self.state.trigger_runtime.release(&swap_sets, &trig.id);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
                 }
             });
         });
@@ -582,22 +715,22 @@ impl StudioTabViewer<'_> {
                     });
                 } else {
                     egui::CollapsingHeader::new("Puppet Track Behaviors").default_open(true).show(ui, |ui| {
-                        for (name, armed) in [
-                            ("Dragger", true),
-                            ("Eye Gaze", false),
-                            ("Face", false),
-                            ("Limb IK", true),
-                            ("Lip Sync", true),
-                            ("Physics", false),
-                            ("Transform", false),
-                            ("Triggers", true),
-                            ("Walk", true),
-                        ] {
+                        for (name, enabled, armed) in &mut self.state.track_behaviors {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("👁").color(theme::TEXT_MUTED).size(11.0));
-                                let dot_color = if armed { theme::RECORD_RED } else { theme::TEXT_DISABLED };
-                                ui.label(egui::RichText::new("●").color(dot_color).size(10.0));
-                                ui.label(egui::RichText::new(name).color(theme::TEXT_PRIMARY).size(11.5));
+                                let eye_color = if *enabled { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
+                                if ui
+                                    .small_button(egui::RichText::new("👁").color(eye_color).size(11.0))
+                                    .on_hover_text("Enable / Disable Behavior")
+                                    .clicked()
+                                {
+                                    *enabled = !*enabled;
+                                }
+                                let dot_color = if *armed { theme::RECORD_RED } else { theme::TEXT_DISABLED };
+                                if ui.small_button(egui::RichText::new("●").color(dot_color).size(10.0)).on_hover_text("Arm for Recording").clicked()
+                                {
+                                    *armed = !*armed;
+                                }
+                                ui.label(egui::RichText::new(*name).color(theme::TEXT_PRIMARY).size(11.5));
                             });
                         }
                     });
