@@ -466,13 +466,7 @@ impl StudioTabViewer<'_> {
                                     RigTool::Dangle => ("Dangle", false, false),
                                     _ => ("Pin", true, false),
                                 };
-                                p.root.pins.push(RigPin {
-                                    name: format!("{prefix} {idx}"),
-                                    position: norm,
-                                    fixed,
-                                    draggable,
-                                    tags: Vec::new(),
-                                });
+                                p.root.pins.push(RigPin { name: format!("{prefix} {idx}"), position: norm, fixed, draggable, tags: Vec::new() });
                             }
                         }
                     }
