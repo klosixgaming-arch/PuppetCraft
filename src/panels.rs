@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, Stroke, Vec2, WidgetText};
 use egui_dock::TabViewer;
 use puppetcraft_capture::FacePose;
-use puppetcraft_doc::{MarkerKind, TrackKind};
+use puppetcraft_doc::{MarkerKind, Take, TakePayload, TrackKind};
 use puppetcraft_engine::Session;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
@@ -38,6 +38,9 @@ pub struct PanelState {
     pub active_rig_tool: RigTool,
     pub playing: bool,
     pub recording: bool,
+    pub record_start_frame: u64,
+    pub recorded_face_keys: Vec<(u64, FacePose)>,
+    pub selected_take_id: Option<String>,
     pub playhead_frame: f32,
     pub stretchiness: f32,
     pub bend_strength: f32,
@@ -67,6 +70,9 @@ impl Default for PanelState {
             active_rig_tool: RigTool::Select,
             playing: false,
             recording: false,
+            record_start_frame: 0,
+            recorded_face_keys: Vec::new(),
+            selected_take_id: None,
             playhead_frame: 24.0,
             stretchiness: 10.0,
             bend_strength: 90.0,
@@ -515,7 +521,9 @@ impl StudioTabViewer<'_> {
                         }
                         if ui.small_button("⏹").on_hover_text("Stop").clicked() {
                             self.state.playing = false;
-                            self.state.recording = false;
+                            if self.state.recording {
+                                self.finish_recording_take();
+                            }
                         }
                         let play_icon = if self.state.playing { "⏸" } else { "▶" };
                         if ui.small_button(play_icon).on_hover_text("Play / Pause").clicked() {
@@ -527,7 +535,16 @@ impl StudioTabViewer<'_> {
                         let rec_color = if self.state.recording { Color32::WHITE } else { theme::RECORD_RED };
                         let rec_fill = if self.state.recording { theme::RECORD_RED } else { theme::BG_SUBHEADER };
                         if ui.add(egui::Button::new(egui::RichText::new("●").color(rec_color)).fill(rec_fill)).on_hover_text("Record").clicked() {
-                            self.state.recording = !self.state.recording;
+                            if self.state.recording {
+                                self.finish_recording_take();
+                                self.state.playing = false;
+                            } else {
+                                self.state.recording = true;
+                                self.state.playing = true;
+                                self.state.record_start_frame = self.state.playhead_frame as u64;
+                                self.state.recorded_face_keys.clear();
+                                self.state.status_message = Some(format!("Recording take from frame {}...", self.state.record_start_frame));
+                            }
                         }
                         ui.label(egui::RichText::new("1.0x").color(theme::TEXT_MUTED).size(11.0));
                     });
@@ -593,6 +610,31 @@ impl StudioTabViewer<'_> {
         });
     }
 
+    fn finish_recording_take(&mut self) {
+        self.state.recording = false;
+        let start = self.state.record_start_frame;
+        let end = (self.state.playhead_frame as u64).max(start + 1);
+        let keys = std::mem::take(&mut self.state.recorded_face_keys);
+        if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+            let take_num = scene.timeline.takes.len() + 1;
+            let take_id = format!("take-rec-{take_num}");
+            scene.timeline.takes.push(Take {
+                id: take_id.clone(),
+                track: TrackKind::Face,
+                name: format!("Recorded Take {take_num}"),
+                start_frame: start,
+                end_frame: end,
+                blend_in_frames: 4,
+                blend_out_frames: 4,
+                muted: false,
+                locked: false,
+                payload: TakePayload::Face(keys),
+            });
+            self.state.selected_take_id = Some(take_id);
+            self.state.status_message = Some(format!("Recorded take (frames {start}..{end})."));
+        }
+    }
+
     fn draw_timeline_panel(&mut self, ui: &mut egui::Ui) {
         let timeline = self.session.document.scenes.get(self.session.document.active_scene).map(|s| s.timeline.clone());
         let Some(timeline) = timeline else {
@@ -602,17 +644,40 @@ impl StudioTabViewer<'_> {
             return;
         };
         let total_frames = timeline.duration_frames.max(1) as f32;
+        let mut toggle_mute_idx: Option<usize> = None;
+        let mut split_requested = false;
 
         egui::SidePanel::left("timeline_tracks").resizable(true).default_width(230.0).show_inside(ui, |ui| {
             egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(6)).show(ui, |ui| {
-                search_box(ui, &mut self.state.timeline_search, "Search tracks...");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.state.timeline_search).hint_text("Search tracks...").desired_width(145.0));
+                    if ui
+                        .add_enabled(self.state.selected_take_id.is_some(), egui::Button::new("Split"))
+                        .on_hover_text("Split selected take at playhead")
+                        .clicked()
+                    {
+                        split_requested = true;
+                    }
+                });
                 ui.add_space(6.0);
-                for take in &timeline.takes {
+                for (idx, take) in timeline.takes.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let icon = if take.track == TrackKind::Audio { "🔊" } else { "👁" };
                         let color = if take.muted { theme::TEXT_DISABLED } else { theme::TEXT_MUTED };
-                        ui.label(egui::RichText::new(icon).color(color).size(11.0));
-                        ui.label(egui::RichText::new(track_label(take.track)).color(theme::TEXT_PRIMARY).size(11.0));
+                        if ui.small_button(egui::RichText::new(icon).color(color).size(11.0)).on_hover_text("Mute / Unmute Take").clicked() {
+                            toggle_mute_idx = Some(idx);
+                        }
+                        let is_selected = self.state.selected_take_id.as_deref() == Some(take.id.as_str());
+                        let name_color = if is_selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY };
+                        if ui
+                            .add(
+                                egui::Label::new(egui::RichText::new(track_label(take.track)).color(name_color).size(11.0))
+                                    .sense(egui::Sense::click()),
+                            )
+                            .clicked()
+                        {
+                            self.state.selected_take_id = Some(take.id.clone());
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(egui::RichText::new(&take.name).color(theme::TEXT_MUTED).size(10.0));
                         });
@@ -621,6 +686,31 @@ impl StudioTabViewer<'_> {
                 }
             });
         });
+
+        if let Some(idx) = toggle_mute_idx {
+            if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                if let Some(take) = scene.timeline.takes.get_mut(idx) {
+                    take.muted = !take.muted;
+                }
+            }
+        }
+        if split_requested {
+            if let Some(sel_id) = self.state.selected_take_id.clone() {
+                let frame = self.state.playhead_frame as u64;
+                if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                    if let Some(pos) = scene.timeline.takes.iter().position(|t| t.id == sel_id) {
+                        let second_id = format!("{sel_id}-b-{}", scene.timeline.takes.len() + 1);
+                        if let Some((left, right)) = scene.timeline.takes[pos].split_at(frame, second_id) {
+                            scene.timeline.takes[pos] = left;
+                            scene.timeline.takes.insert(pos + 1, right);
+                            self.state.status_message = Some(format!("Split take at frame {frame}."));
+                        } else {
+                            self.state.status_message = Some("Move the playhead inside the selected take to split.".to_owned());
+                        }
+                    }
+                }
+            }
+        }
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
