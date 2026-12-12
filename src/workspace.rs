@@ -34,17 +34,8 @@ pub enum PanelId {
 }
 
 impl PanelId {
-    pub const ALL: [Self; 9] = [
-        Self::CameraMic,
-        Self::Controls,
-        Self::History,
-        Self::Project,
-        Self::Properties,
-        Self::Puppet,
-        Self::Scene,
-        Self::Timeline,
-        Self::Triggers,
-    ];
+    pub const ALL: [Self; 9] =
+        [Self::CameraMic, Self::Controls, Self::History, Self::Project, Self::Properties, Self::Puppet, Self::Scene, Self::Timeline, Self::Triggers];
 
     #[must_use]
     pub const fn title(self) -> &'static str {

@@ -108,12 +108,9 @@ impl PuppetCraftApp {
         egui::Frame::NONE.fill(theme::BG_HEADER).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 // Left: Home icon + Rig / Record / Stream workspace tabs
-                for (kind, label) in [
-                    (WorkspaceKind::Home, "⌂"),
-                    (WorkspaceKind::Rig, "Rig"),
-                    (WorkspaceKind::Record, "Record"),
-                    (WorkspaceKind::Stream, "Stream"),
-                ] {
+                for (kind, label) in
+                    [(WorkspaceKind::Home, "⌂"), (WorkspaceKind::Rig, "Rig"), (WorkspaceKind::Record, "Record"), (WorkspaceKind::Stream, "Stream")]
+                {
                     let active = self.workspaces.active == kind;
                     let text_color = if active { Color32::WHITE } else { theme::TEXT_MUTED };
                     let size = if kind == WorkspaceKind::Home { 16.0 } else { 13.0 };
@@ -164,11 +161,12 @@ impl eframe::App for PuppetCraftApp {
         let mut menu_actions = Vec::new();
         let open_panels = self.workspaces.open_panels();
 
-        egui::TopBottomPanel::top("top_menu_bar")
-            .frame(egui::Frame::NONE.fill(theme::BG_SUBHEADER).inner_margin(Margin::symmetric(6, 2)))
-            .show(ctx, |ui| {
+        egui::TopBottomPanel::top("top_menu_bar").frame(egui::Frame::NONE.fill(theme::BG_SUBHEADER).inner_margin(Margin::symmetric(6, 2))).show(
+            ctx,
+            |ui| {
                 menu::draw_menu_bar(ui, self.workspaces.active, &open_panels, &mut self.menu_settings, &mut menu_actions);
-            });
+            },
+        );
 
         if self.menu_settings.show_workspaces_bar {
             egui::TopBottomPanel::top("workspace_header_bar").frame(egui::Frame::NONE.fill(theme::BG_HEADER)).show(ctx, |ui| {
@@ -177,9 +175,9 @@ impl eframe::App for PuppetCraftApp {
         }
 
         if let Some(msg) = self.panel_state.status_message.clone() {
-            egui::TopBottomPanel::bottom("status_bar")
-                .frame(egui::Frame::NONE.fill(theme::BG_HEADER).inner_margin(Margin::symmetric(10, 3)))
-                .show(ctx, |ui| {
+            egui::TopBottomPanel::bottom("status_bar").frame(egui::Frame::NONE.fill(theme::BG_HEADER).inner_margin(Margin::symmetric(10, 3))).show(
+                ctx,
+                |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(msg).color(theme::TEXT_MUTED).size(11.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -188,7 +186,8 @@ impl eframe::App for PuppetCraftApp {
                             }
                         });
                     });
-                });
+                },
+            );
         }
 
         self.handle_menu_actions(ctx, menu_actions);

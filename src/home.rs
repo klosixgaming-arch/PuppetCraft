@@ -149,9 +149,7 @@ pub fn draw_home_screen(ui: &mut egui::Ui, current_project: &str, actions: &mut 
 
                 ui.add_space(20.0);
                 for link in ["What's new", "Help", "Community", "Provide feedback"] {
-                    if ui
-                        .add(egui::Label::new(egui::RichText::new(link).color(theme::TEXT_PRIMARY).size(12.0)).sense(egui::Sense::click()))
-                        .clicked()
+                    if ui.add(egui::Label::new(egui::RichText::new(link).color(theme::TEXT_PRIMARY).size(12.0)).sense(egui::Sense::click())).clicked()
                     {
                         actions.push(HomeAction::Stub(link));
                     }

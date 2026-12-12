@@ -114,11 +114,7 @@ impl TabViewer for StudioTabViewer<'_> {
 
 impl StudioTabViewer<'_> {
     fn active_scene_name(&self) -> String {
-        self.session
-            .document
-            .scenes
-            .get(self.session.document.active_scene)
-            .map_or_else(|| "Stage 1".to_owned(), |s| s.name.clone())
+        self.session.document.scenes.get(self.session.document.active_scene).map_or_else(|| "Stage 1".to_owned(), |s| s.name.clone())
     }
 
     fn active_puppet_name(&self) -> String {
@@ -146,11 +142,7 @@ impl StudioTabViewer<'_> {
             });
             ui.separator();
 
-            let rows = [
-                ("♪  Voiceover_Take_01.wav", "Audio"),
-                ("♟  ", "Puppet"),
-                ("🎬  ", "Scene"),
-            ];
+            let rows = [("♪  Voiceover_Take_01.wav", "Audio"), ("♟  ", "Puppet"), ("🎬  ", "Scene")];
             for (idx, (prefix, kind)) in rows.iter().enumerate() {
                 let label = match idx {
                     1 => format!("{prefix}{puppet_name}"),
