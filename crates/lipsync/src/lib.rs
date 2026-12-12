@@ -83,6 +83,97 @@ pub fn compute_viseme_track(audio: &AudioBuffer, fps: f32) -> Vec<VisemeKey> {
     keys
 }
 
+pub fn decode_audio_auto(bytes: &[u8]) -> Result<AudioBuffer, LipSyncError> {
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        decode_wav_mono_f32(bytes)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"FORM" && &bytes[8..12] == b"AIFF" {
+        decode_aiff_mono_f32(bytes)
+    } else {
+        Err(LipSyncError::InvalidHeader)
+    }
+}
+
+pub fn decode_aiff_mono_f32(bytes: &[u8]) -> Result<AudioBuffer, LipSyncError> {
+    if bytes.len() > MAX_WAV_BYTES {
+        return Err(LipSyncError::TooLarge(bytes.len()));
+    }
+    if bytes.len() < 12 || &bytes[0..4] != b"FORM" || &bytes[8..12] != b"AIFF" {
+        return Err(LipSyncError::InvalidHeader);
+    }
+
+    let mut offset = 12_usize;
+    let mut channels = 0_u16;
+    let mut bits_per_sample = 0_u16;
+    let mut sample_rate = 0_u32;
+    let mut found_comm = false;
+    let mut ssnd_slice: Option<&[u8]> = None;
+
+    while offset + 8 <= bytes.len() {
+        let chunk_id = &bytes[offset..offset + 4];
+        let chunk_len = u32::from_be_bytes([bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]]) as usize;
+        offset += 8;
+        let Some(chunk_end) = offset.checked_add(chunk_len) else {
+            return Err(LipSyncError::InvalidHeader);
+        };
+        if chunk_end > bytes.len() {
+            return Err(LipSyncError::InvalidHeader);
+        }
+        let chunk = &bytes[offset..chunk_end];
+
+        if chunk_id == b"COMM" {
+            if chunk.len() < 18 {
+                return Err(LipSyncError::InvalidHeader);
+            }
+            channels = u16::from_be_bytes([chunk[0], chunk[1]]);
+            bits_per_sample = u16::from_be_bytes([chunk[6], chunk[7]]);
+            sample_rate = decode_ieee80_sample_rate(&chunk[8..18]);
+            found_comm = true;
+        } else if chunk_id == b"SSND" {
+            if chunk.len() < 8 {
+                return Err(LipSyncError::InvalidHeader);
+            }
+            let ssnd_offset = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
+            let start = 8_usize.saturating_add(ssnd_offset).min(chunk.len());
+            ssnd_slice = Some(&chunk[start..]);
+        }
+
+        offset = chunk_end.saturating_add(chunk_len % 2);
+    }
+
+    if !found_comm || channels == 0 || sample_rate == 0 || sample_rate > MAX_SAMPLE_RATE {
+        return Err(LipSyncError::InvalidHeader);
+    }
+    if bits_per_sample != 16 {
+        return Err(LipSyncError::UnsupportedFormat { format_code: 1, bits_per_sample, channels });
+    }
+    let data = ssnd_slice.ok_or(LipSyncError::MissingDataChunk)?;
+    let frame_bytes = (channels as usize).saturating_mul(2);
+    let inv_channels = 1.0 / (channels as f32);
+    let mono_samples = data
+        .chunks_exact(frame_bytes)
+        .map(|frame| {
+            let sum: f32 = frame.chunks_exact(2).map(|b| f32::from(i16::from_be_bytes([b[0], b[1]])) / 32768.0).sum();
+            sum * inv_channels
+        })
+        .collect();
+
+    Ok(AudioBuffer { sample_rate, mono_samples })
+}
+
+fn decode_ieee80_sample_rate(bytes: &[u8]) -> u32 {
+    if bytes.len() < 10 {
+        return 0;
+    }
+    let exp = u16::from_be_bytes([bytes[0], bytes[1]]) & 0x7FFF;
+    let mantissa = u64::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9]]);
+    if exp == 0 && mantissa == 0 {
+        return 0;
+    }
+    let shift = i32::from(exp) - 16383 - 63;
+    let val = (mantissa as f64) * 2.0_f64.powi(shift);
+    if val.is_finite() && val > 0.0 && val <= f64::from(MAX_SAMPLE_RATE) { val.round() as u32 } else { 0 }
+}
+
 pub fn decode_wav_mono_f32(bytes: &[u8]) -> Result<AudioBuffer, LipSyncError> {
     if bytes.len() > MAX_WAV_BYTES {
         return Err(LipSyncError::TooLarge(bytes.len()));
@@ -261,6 +352,38 @@ mod tests {
         assert_eq!(track.first().unwrap().viseme, Viseme::Neutral);
         assert!(track.iter().any(|k| k.viseme != Viseme::Neutral));
         assert_eq!(track.last().unwrap().viseme, Viseme::Neutral);
+    }
+
+    #[test]
+    fn aiff_decode_reads_big_endian_pcm16_samples() {
+        let mut aiff = Vec::new();
+        let samples: [i16; 4] = [0, 16384, -16384, 0];
+        let ssnd_len = (8 + samples.len() * 2) as u32;
+        let comm_len = 18_u32;
+        let form_len = 4 + (8 + comm_len) + (8 + ssnd_len);
+        aiff.extend_from_slice(b"FORM");
+        aiff.extend_from_slice(&form_len.to_be_bytes());
+        aiff.extend_from_slice(b"AIFF");
+        aiff.extend_from_slice(b"COMM");
+        aiff.extend_from_slice(&comm_len.to_be_bytes());
+        aiff.extend_from_slice(&1_u16.to_be_bytes());
+        aiff.extend_from_slice(&(samples.len() as u32).to_be_bytes());
+        aiff.extend_from_slice(&16_u16.to_be_bytes());
+        // 80-bit extended IEEE 754 for 44100.0 Hz: exp=0x400E, mantissa=0xAC44000000000000
+        aiff.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        aiff.extend_from_slice(b"SSND");
+        aiff.extend_from_slice(&ssnd_len.to_be_bytes());
+        aiff.extend_from_slice(&0_u32.to_be_bytes());
+        aiff.extend_from_slice(&0_u32.to_be_bytes());
+        for s in samples {
+            aiff.extend_from_slice(&s.to_be_bytes());
+        }
+
+        let buf = decode_audio_auto(&aiff).expect("valid synthetic AIFF");
+        assert_eq!(buf.sample_rate, 44100);
+        assert_eq!(buf.mono_samples.len(), 4);
+        assert!(buf.mono_samples[1] > 0.45);
+        assert!(buf.mono_samples[2] < -0.45);
     }
 
     #[test]
