@@ -619,10 +619,8 @@ impl StudioTabViewer<'_> {
             }
             let stage_rect = Rect::from_center_size(avail.center(), Vec2::new(stage_w, stage_h));
             let walk_pose = sample_walk_cycle(self.state.walk_time, self.state.walk_dir, WalkParams::default());
-            let puppet_center = Pos2::new(
-                stage_rect.center().x + stage_w * 0.06 + self.state.walk_x,
-                stage_rect.center().y + stage_h * 0.04 + walk_pose.body_bob_y,
-            );
+            let puppet_center =
+                Pos2::new(stage_rect.center().x + stage_w * 0.06 + self.state.walk_x, stage_rect.center().y + stage_h * 0.04 + walk_pose.body_bob_y);
             let puppet_scale = stage_h * 0.36;
 
             if stage_resp.dragged() {
