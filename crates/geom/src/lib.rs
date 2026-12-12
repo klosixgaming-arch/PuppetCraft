@@ -1,5 +1,8 @@
+pub mod mesh;
+
 use std::ops::{Add, Sub};
 
+pub use mesh::Mesh2D;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
