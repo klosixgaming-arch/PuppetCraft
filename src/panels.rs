@@ -232,7 +232,10 @@ impl StudioTabViewer<'_> {
                     let resp = ui.add(egui::Label::new(egui::RichText::new(label).color(color).size(12.0)).sense(egui::Sense::click()));
                     if active {
                         let y = resp.rect.max.y + 2.0;
-                        ui.painter().line_segment([Pos2::new(resp.rect.min.x, y), Pos2::new(resp.rect.max.x, y)], Stroke::new(2.0_f32, Color32::WHITE));
+                        ui.painter().line_segment(
+                            [Pos2::new(resp.rect.min.x, y), Pos2::new(resp.rect.max.x, y)],
+                            Stroke::new(2.0_f32, Color32::WHITE),
+                        );
                     }
                     if resp.clicked() {
                         self.state.controls_sub_tab = tab;
@@ -428,7 +431,10 @@ impl StudioTabViewer<'_> {
             for tick in 0..=12 {
                 let frac = tick as f32 / 12.0;
                 let x = rect.min.x + frac * rect.width();
-                painter.line_segment([Pos2::new(x, ruler_rect.min.y + 14.0), Pos2::new(x, ruler_rect.max.y)], Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
+                painter.line_segment(
+                    [Pos2::new(x, ruler_rect.min.y + 14.0), Pos2::new(x, ruler_rect.max.y)],
+                    Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+                );
                 painter.text(
                     Pos2::new(x + 3.0, ruler_rect.min.y + 6.0),
                     egui::Align2::LEFT_TOP,
