@@ -359,11 +359,8 @@ impl StudioTabViewer<'_> {
                         for trig in &set.triggers {
                             let active = self.state.trigger_runtime.is_trigger_active(&swap_sets, &trig.id);
                             let fill = if active { theme::ACCENT_BLUE } else { theme::BG_SUBHEADER };
-                            let stroke = if active {
-                                Stroke::new(1.5_f32, theme::ACCENT_BLUE_TEXT)
-                            } else {
-                                Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
-                            };
+                            let stroke =
+                                if active { Stroke::new(1.5_f32, theme::ACCENT_BLUE_TEXT) } else { Stroke::new(1.0_f32, theme::BORDER_SUBTLE) };
                             let label = match &trig.key {
                                 Some(k) => format!("[{k}] {}", trig.name),
                                 None => trig.name.clone(),
@@ -729,10 +726,7 @@ impl StudioTabViewer<'_> {
                                     *enabled = !*enabled;
                                 }
                                 let dot_color = if *armed { theme::RECORD_RED } else { theme::TEXT_DISABLED };
-                                if ui
-                                    .small_button(egui::RichText::new("●").color(dot_color).size(10.0))
-                                    .on_hover_text("Arm for Recording")
-                                    .clicked()
+                                if ui.small_button(egui::RichText::new("●").color(dot_color).size(10.0)).on_hover_text("Arm for Recording").clicked()
                                 {
                                     *armed = !*armed;
                                 }
