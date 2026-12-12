@@ -121,12 +121,7 @@ fn draw_layer(fb: &mut FrameBuffer, layer: &PuppetLayer, cx: f32, cy: f32, scale
             let eye_r = r * 0.18;
             for side in [-1.0_f32, 1.0_f32] {
                 fb.fill_circle(hx + side * eye_dx, eye_y, eye_r, [255, 255, 255, alpha]);
-                fb.fill_circle(
-                    hx + side * eye_dx + eval.pose.gaze.x * 6.0,
-                    eye_y + eval.pose.gaze.y * 6.0,
-                    eye_r * 0.48,
-                    [32, 22, 18, alpha],
-                );
+                fb.fill_circle(hx + side * eye_dx + eval.pose.gaze.x * 6.0, eye_y + eval.pose.gaze.y * 6.0, eye_r * 0.48, [32, 22, 18, alpha]);
             }
         }
         if layer.tags.contains(&PartTag::Mouth) || layer.tags.contains(&PartTag::NeutralMouth) {
