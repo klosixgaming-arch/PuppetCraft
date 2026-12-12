@@ -2,12 +2,14 @@ pub mod ik;
 pub mod import;
 pub mod physics;
 pub mod triggers;
+pub mod walk;
 
 pub use ik::{IkSolution, solve_two_bone_ik};
 pub use physics::{BreathingParams, DangleSpring};
 use puppetcraft_geom::{Rect, Transform2D, Vec2};
 use serde::{Deserialize, Serialize};
 pub use triggers::TriggerRuntime;
+pub use walk::{WalkParams, WalkPose, WalkStyle, sample_walk_cycle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PartTag {
