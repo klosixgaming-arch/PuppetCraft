@@ -13,6 +13,37 @@ use crate::workspace::{WorkspaceKind, WorkspaceManager};
 
 pub const RELEASE_STAGE: &str = "early alpha";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathDialogKind {
+    OpenProject,
+    SaveProject,
+    ImportPuppet,
+    ComputeLipSync,
+    TakeSnapshot,
+}
+
+impl PathDialogKind {
+    const fn title(self) -> &'static str {
+        match self {
+            Self::OpenProject => "Open PuppetCraft Project (.puppetcraft)",
+            Self::SaveProject => "Save PuppetCraft Project (.puppetcraft)",
+            Self::ImportPuppet => "Import Layered Artwork (.psd / .svg)",
+            Self::ComputeLipSync => "Compute Lip Sync from Audio (.wav / .aiff)",
+            Self::TakeSnapshot => "Save Scene Snapshot (.png)",
+        }
+    }
+
+    const fn command_id(self) -> &'static str {
+        match self {
+            Self::OpenProject => "doc.open",
+            Self::SaveProject => "doc.save",
+            Self::ImportPuppet => "puppet.import",
+            Self::ComputeLipSync => "lipsync.compute",
+            Self::TakeSnapshot => "scene.snapshot",
+        }
+    }
+}
+
 pub struct PuppetCraftApp {
     session: Session,
     pose: FacePose,
@@ -20,6 +51,7 @@ pub struct PuppetCraftApp {
     workspaces: WorkspaceManager,
     menu_settings: MenuSettings,
     panel_state: PanelState,
+    path_dialog: Option<(PathDialogKind, String)>,
     show_about: bool,
     theme_applied: bool,
 }
@@ -33,6 +65,7 @@ impl Default for PuppetCraftApp {
             workspaces: WorkspaceManager::default(),
             menu_settings: MenuSettings::default(),
             panel_state: PanelState::default(),
+            path_dialog: None,
             show_about: false,
             theme_applied: false,
         }
@@ -46,6 +79,36 @@ impl PuppetCraftApp {
                 MenuAction::NewProject => {
                     let _ = self.session.execute("doc.new", &serde_json::json!({}));
                     self.panel_state.status_message = Some("Created a fresh starter project.".to_owned());
+                }
+                MenuAction::OpenProjectDialog => {
+                    self.path_dialog = Some((PathDialogKind::OpenProject, "project.puppetcraft".to_owned()));
+                }
+                MenuAction::SaveProjectDialog => {
+                    self.path_dialog = Some((PathDialogKind::SaveProject, "project.puppetcraft".to_owned()));
+                }
+                MenuAction::ImportPuppetDialog => {
+                    self.path_dialog = Some((PathDialogKind::ImportPuppet, "puppet.psd".to_owned()));
+                }
+                MenuAction::ComputeLipSyncDialog => {
+                    self.path_dialog = Some((PathDialogKind::ComputeLipSync, "voice.wav".to_owned()));
+                }
+                MenuAction::NewScene => {
+                    if let Ok(res) = self.session.execute("scene.new", &serde_json::json!({})) {
+                        let name = res.get("name").and_then(serde_json::Value::as_str).unwrap_or("New Scene");
+                        self.panel_state.status_message = Some(format!("Created scene \"{name}\"."));
+                    }
+                }
+                MenuAction::TakeSnapshotDialog => {
+                    self.path_dialog = Some((PathDialogKind::TakeSnapshot, "snapshot.png".to_owned()));
+                }
+                MenuAction::AddMarker { stop } => {
+                    let frame = self.panel_state.playhead_frame as u64;
+                    let _ = self.session.execute("timeline.add_marker", &serde_json::json!({ "frame": frame, "stop": stop }));
+                    self.panel_state.status_message = Some(format!("Added {} marker at frame {frame}.", if stop { "stop" } else { "timeline" }));
+                }
+                MenuAction::WorkArea(wa_action) => {
+                    let frame = self.panel_state.playhead_frame as u64;
+                    let _ = self.session.execute("timeline.work_area", &serde_json::json!({ "action": wa_action, "frame": frame }));
                 }
                 MenuAction::Undo => {
                     let _ = self.session.execute("edit.undo", &serde_json::json!({}));
@@ -251,6 +314,36 @@ impl eframe::App for PuppetCraftApp {
                 }
             }
         });
+
+        if let Some((kind, mut path)) = self.path_dialog.take() {
+            let mut keep_open = true;
+            egui::Window::new(kind.title()).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label("File path:");
+                ui.add(egui::TextEdit::singleline(&mut path).desired_width(340.0));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Run").clicked() {
+                        let frame = self.panel_state.playhead_frame as u64;
+                        let args = serde_json::json!({ "path": path, "frame": frame });
+                        match self.session.execute(kind.command_id(), &args) {
+                            Ok(_) => {
+                                self.panel_state.status_message = Some(format!("Completed {} ({path}).", kind.command_id()));
+                                keep_open = false;
+                            }
+                            Err(err) => {
+                                self.panel_state.status_message = Some(format!("{} failed: {err}", kind.command_id()));
+                            }
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        keep_open = false;
+                    }
+                });
+            });
+            if keep_open {
+                self.path_dialog = Some((kind, path));
+            }
+        }
 
         if self.show_about {
             egui::Window::new("About PuppetCraft").collapsible(false).resizable(false).show(ctx, |ui| {

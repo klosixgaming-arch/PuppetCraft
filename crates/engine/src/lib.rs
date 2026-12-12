@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use puppetcraft_doc::{Document, Scene, Take, TakePayload, Timeline, TrackKind};
-use puppetcraft_lipsync::{LipSyncError, compute_viseme_track, decode_audio_auto};
+use puppetcraft_capture::FacePose;
+use puppetcraft_doc::{Document, MarkerKind, Scene, Take, TakePayload, Timeline, TrackKind};
+use puppetcraft_lipsync::{LipSyncError, Viseme, compute_viseme_track, decode_audio_auto};
+use puppetcraft_render::{encode_png, render_frame};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -114,6 +116,22 @@ impl Session {
                 label: "Compute Lip Sync Take".to_owned(),
                 description: "Analyze a WAV or AIFF audio file and append a Lip Sync viseme take.".to_owned(),
             },
+            CommandSpec { id: "scene.new".to_owned(), label: "New Scene".to_owned(), description: "Add a new empty scene and switch to it.".to_owned() },
+            CommandSpec {
+                id: "scene.snapshot".to_owned(),
+                label: "Take Snapshot".to_owned(),
+                description: "Render a scene frame to PNG through the CPU oracle renderer.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.add_marker".to_owned(),
+                label: "Add Marker".to_owned(),
+                description: "Add a normal or stop marker at the specified frame.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.work_area".to_owned(),
+                label: "Update Work Area".to_owned(),
+                description: "Toggle, set start/end, or advance the timeline work area.".to_owned(),
+            },
             CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
             CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
         ]
@@ -194,6 +212,67 @@ impl Session {
                     payload: TakePayload::LipSync(keys),
                 });
                 Ok(serde_json::json!({ "ok": true, "take_id": take_id, "viseme_keys": key_count, "end_frame": end_frame }))
+            }
+            "scene.new" => {
+                self.push_undo();
+                let next_num = self.document.scenes.len() + 1;
+                let name = args.get("name").and_then(serde_json::Value::as_str).map_or_else(|| format!("Stage {next_num}"), ToOwned::to_owned);
+                self.document.scenes.push(Scene {
+                    id: format!("scene-{next_num}"),
+                    name: name.clone(),
+                    width: 1280,
+                    height: 720,
+                    fps: 24.0,
+                    puppets: Vec::new(),
+                    timeline: Timeline::default(),
+                });
+                self.document.active_scene = self.document.scenes.len() - 1;
+                Ok(serde_json::json!({ "ok": true, "scene_index": self.document.active_scene, "name": name }))
+            }
+            "scene.snapshot" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let frame = args.get("frame").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let path = Path::new(path_str);
+                self.access.check_write(path)?;
+                let evaluated = self.document.evaluate(frame, FacePose::neutral(), Viseme::Neutral);
+                let fb = render_frame(&self.document, &evaluated);
+                let png = encode_png(&fb);
+                std::fs::write(path, &png)?;
+                Ok(serde_json::json!({ "ok": true, "path": path_str, "width": fb.width, "height": fb.height, "bytes": png.len() }))
+            }
+            "timeline.add_marker" => {
+                let frame = args.get("frame").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let stop = args.get("stop").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                let label = args.get("label").and_then(serde_json::Value::as_str).unwrap_or(if stop { "Stop" } else { "Marker" });
+                self.push_undo();
+                if let Some(scene) = self.document.scenes.get_mut(self.document.active_scene) {
+                    let kind = if stop { MarkerKind::Stop } else { MarkerKind::Normal };
+                    scene.timeline.add_marker(frame, label, kind);
+                }
+                Ok(serde_json::json!({ "ok": true, "frame": frame, "stop": stop }))
+            }
+            "timeline.work_area" => {
+                let action = args.get("action").and_then(serde_json::Value::as_str).unwrap_or("toggle");
+                let frame = args.get("frame").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                self.push_undo();
+                if let Some(scene) = self.document.scenes.get_mut(self.document.active_scene) {
+                    match action {
+                        "toggle" => scene.timeline.work_area.enabled = !scene.timeline.work_area.enabled,
+                        "set_start" => {
+                            scene.timeline.work_area.enabled = true;
+                            scene.timeline.work_area.start_frame = frame.min(scene.timeline.work_area.end_frame);
+                        }
+                        "set_end" => {
+                            scene.timeline.work_area.enabled = true;
+                            scene.timeline.work_area.end_frame = frame.max(scene.timeline.work_area.start_frame + 1);
+                        }
+                        "advance" => scene.timeline.advance_work_area(),
+                        _ => {}
+                    }
+                    let wa = scene.timeline.work_area;
+                    return Ok(serde_json::json!({ "ok": true, "enabled": wa.enabled, "start": wa.start_frame, "end": wa.end_frame }));
+                }
+                Ok(serde_json::json!({ "ok": false }))
             }
             "puppet.import" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
