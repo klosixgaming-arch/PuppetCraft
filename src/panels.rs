@@ -664,17 +664,16 @@ impl StudioTabViewer<'_> {
                     ui.horizontal(|ui| {
                         let icon = if take.track == TrackKind::Audio { "🔊" } else { "👁" };
                         let color = if take.muted { theme::TEXT_DISABLED } else { theme::TEXT_MUTED };
-                        if ui
-                            .small_button(egui::RichText::new(icon).color(color).size(11.0))
-                            .on_hover_text("Mute / Unmute Take")
-                            .clicked()
-                        {
+                        if ui.small_button(egui::RichText::new(icon).color(color).size(11.0)).on_hover_text("Mute / Unmute Take").clicked() {
                             toggle_mute_idx = Some(idx);
                         }
                         let is_selected = self.state.selected_take_id.as_deref() == Some(take.id.as_str());
                         let name_color = if is_selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY };
                         if ui
-                            .add(egui::Label::new(egui::RichText::new(track_label(take.track)).color(name_color).size(11.0)).sense(egui::Sense::click()))
+                            .add(
+                                egui::Label::new(egui::RichText::new(track_label(take.track)).color(name_color).size(11.0))
+                                    .sense(egui::Sense::click()),
+                            )
                             .clicked()
                         {
                             self.state.selected_take_id = Some(take.id.clone());
