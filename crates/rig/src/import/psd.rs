@@ -1,7 +1,15 @@
 use puppetcraft_geom::{Rect, Vec2};
 
 use super::{ImportError, ImportedPuppet, infer_tags_from_layer_name, slugify_id, strip_independence_prefix};
-use crate::{MeshOptions, Puppet, PuppetLayer};
+use crate::{LayerPixels, MeshOptions, Puppet, PuppetLayer};
+
+const MAX_LAYER_PIXELS: usize = 4096 * 4096;
+
+#[derive(Debug, Clone)]
+struct ChannelMeta {
+    id: i16,
+    data_len: usize,
+}
 
 #[derive(Debug, Clone)]
 struct RawPsdLayer {
@@ -9,6 +17,10 @@ struct RawPsdLayer {
     visible: bool,
     opacity: f32,
     bounds: Rect,
+    width: u32,
+    height: u32,
+    channels: Vec<ChannelMeta>,
+    pixels: Option<LayerPixels>,
     section_divider: Option<u32>,
 }
 
@@ -28,8 +40,8 @@ pub fn parse_psd_puppet(default_name: &str, bytes: &[u8]) -> Result<ImportedPupp
     let _channels = cursor.read_u16()?;
     let height = cursor.read_u32()?;
     let width = cursor.read_u32()?;
-    let _depth = cursor.read_u16()?;
-    let _color_mode = cursor.read_u16()?;
+    let depth = cursor.read_u16()?;
+    let color_mode = cursor.read_u16()?;
 
     let canvas_size = Vec2::new(width as f32, height as f32);
 
@@ -61,7 +73,12 @@ pub fn parse_psd_puppet(default_name: &str, bytes: &[u8]) -> Result<ImportedPupp
                 let right = cursor.read_i32()?;
 
                 let channel_count = usize::from(cursor.read_u16()?);
-                cursor.skip(channel_count.checked_mul(6).ok_or_else(|| ImportError::InvalidPsd("channel count overflow".to_owned()))?)?;
+                let mut channels = Vec::with_capacity(channel_count);
+                for _ in 0..channel_count {
+                    let ch_id = cursor.read_i16()?;
+                    let ch_len = cursor.read_u32()? as usize;
+                    channels.push(ChannelMeta { id: ch_id, data_len: ch_len });
+                }
 
                 let blend_sig = cursor.read_bytes(4)?;
                 if blend_sig != b"8BIM" {
@@ -133,8 +150,27 @@ pub fn parse_psd_puppet(default_name: &str, bytes: &[u8]) -> Result<ImportedPupp
                 let visible = (flags & 0x02) == 0;
                 let opacity = f32::from(opacity_u8) / 255.0;
                 let bounds = Rect { min: Vec2::new(left as f32, top as f32), max: Vec2::new(right as f32, bottom as f32) };
+                let layer_w = right.saturating_sub(left).max(0) as u32;
+                let layer_h = bottom.saturating_sub(top).max(0) as u32;
 
-                raw_layers.push(RawPsdLayer { name, visible, opacity, bounds, section_divider });
+                raw_layers.push(RawPsdLayer {
+                    name,
+                    visible,
+                    opacity,
+                    bounds,
+                    width: layer_w,
+                    height: layer_h,
+                    channels,
+                    pixels: None,
+                    section_divider,
+                });
+            }
+
+            // Channel image data follows all layer records in identical layer & channel order.
+            if depth == 8 && color_mode == 3 {
+                for layer in &mut raw_layers {
+                    decode_layer_channels(&mut cursor, layer);
+                }
             }
         }
         let _ = layer_mask_end;
@@ -209,10 +245,108 @@ fn make_puppet_layer(raw: &RawPsdLayer, index: usize) -> PuppetLayer {
     if raw.bounds.width() > 0.0 || raw.bounds.height() > 0.0 {
         layer.bounds = Some(raw.bounds);
     }
+    layer.pixels = raw.pixels.clone();
     for tag in infer_tags_from_layer_name(display_name) {
         layer.add_tag(tag);
     }
     layer
+}
+
+fn decode_layer_channels(cursor: &mut Cursor<'_>, layer: &mut RawPsdLayer) {
+    let pixel_count = (layer.width as usize).saturating_mul(layer.height as usize);
+    let can_decode = pixel_count > 0 && pixel_count <= MAX_LAYER_PIXELS && !layer.channels.is_empty();
+    let mut r_plane: Option<Vec<u8>> = None;
+    let mut g_plane: Option<Vec<u8>> = None;
+    let mut b_plane: Option<Vec<u8>> = None;
+    let mut a_plane: Option<Vec<u8>> = None;
+
+    for ch in &layer.channels {
+        let Ok(ch_bytes) = cursor.read_bytes(ch.data_len) else {
+            return;
+        };
+        if !can_decode || ch_bytes.len() < 2 {
+            continue;
+        }
+        let compression = u16::from_be_bytes([ch_bytes[0], ch_bytes[1]]);
+        let payload = &ch_bytes[2..];
+        let decoded = match compression {
+            0 => {
+                if payload.len() >= pixel_count {
+                    Some(payload[..pixel_count].to_vec())
+                } else {
+                    None
+                }
+            }
+            1 => decode_packbits_plane(payload, layer.width as usize, layer.height as usize),
+            _ => None,
+        };
+        if let Some(plane) = decoded {
+            match ch.id {
+                0 => r_plane = Some(plane),
+                1 => g_plane = Some(plane),
+                2 => b_plane = Some(plane),
+                -1 => a_plane = Some(plane),
+                _ => {}
+            }
+        }
+    }
+
+    if let (Some(r), Some(g), Some(b)) = (r_plane, g_plane, b_plane) {
+        let mut rgba = Vec::with_capacity(pixel_count.saturating_mul(4));
+        for i in 0..pixel_count {
+            rgba.push(r[i]);
+            rgba.push(g[i]);
+            rgba.push(b[i]);
+            rgba.push(a_plane.as_ref().map_or(255, |a| a[i]));
+        }
+        layer.pixels = Some(LayerPixels { width: layer.width, height: layer.height, rgba });
+    }
+}
+
+fn decode_packbits_plane(payload: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    let counts_bytes = height.checked_mul(2)?;
+    if payload.len() < counts_bytes {
+        return None;
+    }
+    let mut out = Vec::with_capacity(width.checked_mul(height)?);
+    let mut offset = counts_bytes;
+
+    for row in 0..height {
+        let row_len = usize::from(u16::from_be_bytes([payload[row * 2], payload[row * 2 + 1]]));
+        let row_end = offset.checked_add(row_len)?;
+        if row_end > payload.len() {
+            return None;
+        }
+        let row_start_len = out.len();
+        let mut p = offset;
+        while p < row_end && out.len() - row_start_len < width {
+            let header = payload[p] as i8;
+            p += 1;
+            if header >= 0 {
+                let count = (header as usize) + 1;
+                if p + count > row_end {
+                    return None;
+                }
+                let take = count.min(width - (out.len() - row_start_len));
+                out.extend_from_slice(&payload[p..p + take]);
+                p += count;
+            } else if header != -128 {
+                let count = (1 - i32::from(header)) as usize;
+                if p >= row_end {
+                    return None;
+                }
+                let val = payload[p];
+                p += 1;
+                let take = count.min(width - (out.len() - row_start_len));
+                out.extend(std::iter::repeat_n(val, take));
+            }
+        }
+        while out.len() - row_start_len < width {
+            out.push(0);
+        }
+        offset = row_end;
+    }
+    Some(out)
 }
 
 struct Cursor<'a> {

@@ -86,36 +86,55 @@ fn draw_layer(fb: &mut FrameBuffer, layer: &PuppetLayer, cx: f32, cy: f32, scale
     if !layer.visible || layer.opacity <= 0.0 {
         return;
     }
-    let alpha = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let alpha_scale = layer.opacity.clamp(0.0, 1.0);
+    let alpha = (alpha_scale * 255.0).round() as u8;
     let hx = cx + eval.pose.head_offset.x * 40.0;
     let hy = cy - scale * 0.28 + eval.pose.head_offset.y * 40.0;
 
-    if layer.tags.contains(&PartTag::Torso) {
-        let w = (scale * 0.5) as i32;
-        let h = (scale * 0.55) as i32;
-        fb.fill_rect(cx as i32 - w, cy as i32, cx as i32 + w, cy as i32 + h * 2, [116, 184, 68, alpha]);
-    }
-    if layer.tags.contains(&PartTag::Head) {
-        let r = scale * 0.44;
-        fb.fill_circle(hx, hy, r, [154, 91, 54, alpha]);
-        let eye_dx = r * 0.34;
-        let eye_y = hy - r * 0.1;
-        let eye_r = r * 0.18;
-        for side in [-1.0_f32, 1.0_f32] {
-            fb.fill_circle(hx + side * eye_dx, eye_y, eye_r, [255, 255, 255, alpha]);
-            fb.fill_circle(hx + side * eye_dx + eval.pose.gaze.x * 6.0, eye_y + eval.pose.gaze.y * 6.0, eye_r * 0.48, [32, 22, 18, alpha]);
+    if let Some(ref pix) = layer.pixels {
+        let dx = if layer.tags.contains(&PartTag::Head) { (eval.pose.head_offset.x * 40.0).round() as i32 } else { 0 };
+        let dy = if layer.tags.contains(&PartTag::Head) { (eval.pose.head_offset.y * 40.0).round() as i32 } else { 0 };
+        let base_x = layer.bounds.map_or(0, |b| b.min.x.round() as i32) + dx;
+        let base_y = layer.bounds.map_or(0, |b| b.min.y.round() as i32) + dy;
+        for py in 0..pix.height {
+            for px in 0..pix.width {
+                let idx = ((py as usize) * (pix.width as usize) + (px as usize)) * 4;
+                if idx + 3 < pix.rgba.len() {
+                    let a = (f32::from(pix.rgba[idx + 3]) * alpha_scale).round() as u8;
+                    if a > 0 {
+                        fb.blend_pixel(base_x + px as i32, base_y + py as i32, [pix.rgba[idx], pix.rgba[idx + 1], pix.rgba[idx + 2], a]);
+                    }
+                }
+            }
         }
-    }
-    if layer.tags.contains(&PartTag::Mouth) || layer.tags.contains(&PartTag::NeutralMouth) {
-        let r = scale * 0.44;
-        let mouth_w = (r * 0.28) as i32;
-        let mouth_h = match eval.viseme {
-            Viseme::Neutral => 3,
-            Viseme::Ah | Viseme::Oh => 16,
-            _ => 9,
-        };
-        let my = (hy + r * 0.42) as i32;
-        fb.fill_rect(hx as i32 - mouth_w, my - mouth_h / 2, hx as i32 + mouth_w, my + mouth_h / 2, [184, 74, 82, alpha]);
+    } else {
+        if layer.tags.contains(&PartTag::Torso) {
+            let w = (scale * 0.5) as i32;
+            let h = (scale * 0.55) as i32;
+            fb.fill_rect(cx as i32 - w, cy as i32, cx as i32 + w, cy as i32 + h * 2, [116, 184, 68, alpha]);
+        }
+        if layer.tags.contains(&PartTag::Head) {
+            let r = scale * 0.44;
+            fb.fill_circle(hx, hy, r, [154, 91, 54, alpha]);
+            let eye_dx = r * 0.34;
+            let eye_y = hy - r * 0.1;
+            let eye_r = r * 0.18;
+            for side in [-1.0_f32, 1.0_f32] {
+                fb.fill_circle(hx + side * eye_dx, eye_y, eye_r, [255, 255, 255, alpha]);
+                fb.fill_circle(hx + side * eye_dx + eval.pose.gaze.x * 6.0, eye_y + eval.pose.gaze.y * 6.0, eye_r * 0.48, [32, 22, 18, alpha]);
+            }
+        }
+        if layer.tags.contains(&PartTag::Mouth) || layer.tags.contains(&PartTag::NeutralMouth) {
+            let r = scale * 0.44;
+            let mouth_w = (r * 0.28) as i32;
+            let mouth_h = match eval.viseme {
+                Viseme::Neutral => 3,
+                Viseme::Ah | Viseme::Oh => 16,
+                _ => 9,
+            };
+            let my = (hy + r * 0.42) as i32;
+            fb.fill_rect(hx as i32 - mouth_w, my - mouth_h / 2, hx as i32 + mouth_w, my + mouth_h / 2, [184, 74, 82, alpha]);
+        }
     }
 
     for child in &layer.children {

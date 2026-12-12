@@ -133,6 +133,69 @@ fn svg_importer_reconstructs_nested_groups_and_tags() {
 }
 
 #[test]
+fn psd_importer_decodes_packbits_rle_rgba_layer_pixels() {
+    // 2x2 solid red (220, 40, 60, 255) layer encoded with PackBits RLE (compression = 1)
+    let mut out = Vec::new();
+    out.extend_from_slice(b"8BPS");
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&[0u8; 6]);
+    out.extend_from_slice(&4u16.to_be_bytes());
+    out.extend_from_slice(&2u32.to_be_bytes());
+    out.extend_from_slice(&2u32.to_be_bytes());
+    out.extend_from_slice(&8u16.to_be_bytes());
+    out.extend_from_slice(&3u16.to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+
+    let mut ch_data = Vec::new();
+    let channels: [(i16, u8); 4] = [(-1, 255), (0, 220), (1, 40), (2, 60)];
+    let mut ch_blobs = Vec::new();
+    for &(_, val) in &channels {
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&1u16.to_be_bytes()); // PackBits RLE
+        blob.extend_from_slice(&2u16.to_be_bytes()); // row 0 len = 2 bytes (-1, val)
+        blob.extend_from_slice(&2u16.to_be_bytes()); // row 1 len = 2 bytes (-1, val)
+        blob.extend_from_slice(&[0xFF, val, 0xFF, val]);
+        ch_blobs.push(blob);
+    }
+
+    let mut layer_info = Vec::new();
+    layer_info.extend_from_slice(&1i16.to_be_bytes());
+    layer_info.extend_from_slice(&0i32.to_be_bytes()); // top
+    layer_info.extend_from_slice(&0i32.to_be_bytes()); // left
+    layer_info.extend_from_slice(&2i32.to_be_bytes()); // bottom
+    layer_info.extend_from_slice(&2i32.to_be_bytes()); // right
+    layer_info.extend_from_slice(&4u16.to_be_bytes());
+    for (idx, &(ch_id, _)) in channels.iter().enumerate() {
+        layer_info.extend_from_slice(&ch_id.to_be_bytes());
+        layer_info.extend_from_slice(&(ch_blobs[idx].len() as u32).to_be_bytes());
+        ch_data.extend_from_slice(&ch_blobs[idx]);
+    }
+    layer_info.extend_from_slice(b"8BIMnorm");
+    layer_info.extend_from_slice(&[255, 0, 0, 0]);
+    let mut extra = Vec::new();
+    extra.extend_from_slice(&0u32.to_be_bytes());
+    extra.extend_from_slice(&0u32.to_be_bytes());
+    extra.extend_from_slice(&[4, b'H', b'e', b'a', b'd', 0, 0, 0]);
+    layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+    layer_info.extend_from_slice(&extra);
+    layer_info.extend_from_slice(&ch_data);
+
+    let mut lm = Vec::new();
+    lm.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
+    lm.extend_from_slice(&layer_info);
+    out.extend_from_slice(&(lm.len() as u32).to_be_bytes());
+    out.extend_from_slice(&lm);
+
+    let imported = import_psd_bytes("RasterHero", &out).expect("valid PackBits PSD");
+    let head = &imported.puppet.root.children[0];
+    let pix = head.pixels.as_ref().expect("decoded RGBA pixels");
+    assert_eq!((pix.width, pix.height), (2, 2));
+    assert_eq!(&pix.rgba[0..4], &[220, 40, 60, 255]);
+    assert_eq!(&pix.rgba[12..16], &[220, 40, 60, 255]);
+}
+
+#[test]
 fn unsupported_and_truncated_inputs_return_errors_without_panicking() {
     assert!(import_bytes("Bad", b"NOT_A_SUPPORTED_FORMAT").is_err());
     assert!(import_psd_bytes("Truncated", b"8BPS\x00\x01").is_err());

@@ -99,6 +99,13 @@ fn default_opacity() -> f32 {
     1.0
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerPixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PuppetLayer {
     pub id: String,
@@ -110,6 +117,8 @@ pub struct PuppetLayer {
     pub opacity: f32,
     #[serde(default)]
     pub bounds: Option<Rect>,
+    #[serde(skip)]
+    pub pixels: Option<LayerPixels>,
     pub transform: Transform2D,
     pub tags: Vec<PartTag>,
     pub pins: Vec<RigPin>,
@@ -126,6 +135,7 @@ impl PuppetLayer {
             independent: false,
             opacity: 1.0,
             bounds: None,
+            pixels: None,
             transform: Transform2D::default(),
             tags: Vec::new(),
             pins: Vec::new(),
