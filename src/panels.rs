@@ -7,10 +7,12 @@ use puppetcraft_doc::{MarkerKind, Take, TakePayload, TrackKind};
 use puppetcraft_engine::Session;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
+use puppetcraft_rig::behavior::{self, BehaviorKind};
 use puppetcraft_rig::{
     BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, WalkParams, sample_walk_cycle, solve_two_bone_ik,
 };
 
+use crate::behavior_list::{self, BehaviorListState};
 use crate::theme;
 use crate::workspace::{PanelId, WorkspaceKind};
 
@@ -46,11 +48,6 @@ pub struct PanelState {
     pub recorded_face_keys: Vec<(u64, FacePose)>,
     pub selected_take_id: Option<String>,
     pub playhead_frame: f32,
-    pub stretchiness: f32,
-    pub bend_strength: f32,
-    pub smooth_transition: f32,
-    pub auto_arm_bend: bool,
-    pub ground_detection: bool,
     pub auto_sync_artwork: bool,
     pub camera_enabled: bool,
     pub mic_enabled: bool,
@@ -62,7 +59,7 @@ pub struct PanelState {
     pub walk_time: f32,
     pub selected_layer_id: Option<String>,
     pub layer_textures: HashMap<String, TextureHandle>,
-    pub track_behaviors: Vec<(&'static str, bool, bool)>,
+    pub behavior_list: BehaviorListState,
     pub status_message: Option<String>,
 }
 
@@ -83,11 +80,6 @@ impl Default for PanelState {
             recorded_face_keys: Vec::new(),
             selected_take_id: None,
             playhead_frame: 24.0,
-            stretchiness: 10.0,
-            bend_strength: 90.0,
-            smooth_transition: 100.0,
-            auto_arm_bend: true,
-            ground_detection: true,
             auto_sync_artwork: true,
             camera_enabled: true,
             mic_enabled: true,
@@ -99,17 +91,7 @@ impl Default for PanelState {
             walk_time: 0.0,
             selected_layer_id: None,
             layer_textures: HashMap::new(),
-            track_behaviors: vec![
-                ("Dragger", true, true),
-                ("Eye Gaze", true, false),
-                ("Face", true, false),
-                ("Limb IK", true, true),
-                ("Lip Sync", true, true),
-                ("Physics", true, false),
-                ("Transform", true, false),
-                ("Triggers", true, true),
-                ("Walk", true, true),
-            ],
+            behavior_list: BehaviorListState::default(),
             status_message: None,
         }
     }
@@ -504,6 +486,8 @@ impl StudioTabViewer<'_> {
                             time_sec: 0.0,
                             walk_dir: 0.0,
                             walk_time: 0.0,
+                            walk: WalkParams::default(),
+                            breathing: None,
                         },
                     );
                 }
@@ -618,12 +602,15 @@ impl StudioTabViewer<'_> {
                 stage_w = stage_h * aspect;
             }
             let stage_rect = Rect::from_center_size(avail.center(), Vec2::new(stage_w, stage_h));
-            let walk_pose = sample_walk_cycle(self.state.walk_time, self.state.walk_dir, WalkParams::default());
+            let motion = StageMotion::of(self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()));
+            let walk_dir = if motion.walk.is_some() { self.state.walk_dir } else { 0.0 };
+            let walk_params = motion.walk.unwrap_or_default();
+            let walk_pose = sample_walk_cycle(self.state.walk_time, walk_dir, walk_params);
             let puppet_center =
                 Pos2::new(stage_rect.center().x + stage_w * 0.06 + self.state.walk_x, stage_rect.center().y + stage_h * 0.04 + walk_pose.body_bob_y);
             let puppet_scale = stage_h * 0.36;
 
-            if stage_resp.dragged() {
+            if stage_resp.dragged() && motion.drag_stretch.is_some() {
                 if let Some(pointer) = stage_resp.interact_pointer_pos() {
                     self.state.dragger_target = Some(GeomVec2::new(pointer.x - puppet_center.x, pointer.y - puppet_center.y));
                 }
@@ -645,7 +632,6 @@ impl StudioTabViewer<'_> {
 
             let evaluated = self.session.document.evaluate(self.state.playhead_frame as u64, *self.pose, *self.viseme);
             let time_sec = self.state.playhead_frame / 24.0;
-            let stretch = (self.state.stretchiness / 100.0).clamp(0.0, 1.0);
             let active_puppet = self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()).cloned();
             if let Some(ref p) = active_puppet {
                 if has_any_pixels(&p.root) {
@@ -666,11 +652,13 @@ impl StudioTabViewer<'_> {
                             scale: puppet_scale,
                             pose: &evaluated.pose,
                             viseme: evaluated.viseme,
-                            dragger: self.state.dragger_target,
-                            stretchiness: stretch,
+                            dragger: motion.drag_stretch.and(self.state.dragger_target),
+                            stretchiness: motion.drag_stretch.unwrap_or(0.0),
                             time_sec,
-                            walk_dir: self.state.walk_dir,
+                            walk_dir,
                             walk_time: self.state.walk_time,
+                            walk: walk_params,
+                            breathing: motion.breathing,
                         },
                     );
                 }
@@ -953,44 +941,11 @@ impl StudioTabViewer<'_> {
 
                     ui.add_space(4.0);
                     egui::CollapsingHeader::new("Behaviors").default_open(true).show(ui, |ui| {
-                        for name in ["Dragger", "Eye Gaze", "Face", "Handle Fixer"] {
-                            egui::CollapsingHeader::new(name).default_open(false).show(ui, |ui| {
-                                ui.label(egui::RichText::new("Behavior parameters pending.").color(theme::TEXT_MUTED).size(11.0));
-                            });
-                        }
-                        egui::CollapsingHeader::new("Limb IK").default_open(true).show(ui, |ui| {
-                            property_slider_row(ui, "Stretchiness", &mut self.state.stretchiness, 0.0..=100.0, "%");
-                            property_slider_row(ui, "Bend Strength", &mut self.state.bend_strength, 0.0..=100.0, "%");
-                            ui.checkbox(&mut self.state.auto_arm_bend, "Auto Arm Bend");
-                            property_slider_row(ui, "Smooth Transition", &mut self.state.smooth_transition, 0.0..=100.0, "%");
-                            ui.checkbox(&mut self.state.ground_detection, "Ground Detection");
-                        });
-                        for name in ["Lip Sync", "Physics", "Transform", "Triggers", "Walk"] {
-                            egui::CollapsingHeader::new(name).default_open(false).show(ui, |ui| {
-                                ui.label(egui::RichText::new("Behavior parameters pending.").color(theme::TEXT_MUTED).size(11.0));
-                            });
-                        }
+                        self.draw_behavior_list(ui, false);
                     });
                 } else {
                     egui::CollapsingHeader::new("Puppet Track Behaviors").default_open(true).show(ui, |ui| {
-                        for (name, enabled, armed) in &mut self.state.track_behaviors {
-                            ui.horizontal(|ui| {
-                                let eye_color = if *enabled { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
-                                if ui
-                                    .small_button(egui::RichText::new("👁").color(eye_color).size(11.0))
-                                    .on_hover_text("Enable / Disable Behavior")
-                                    .clicked()
-                                {
-                                    *enabled = !*enabled;
-                                }
-                                let dot_color = if *armed { theme::RECORD_RED } else { theme::TEXT_DISABLED };
-                                if ui.small_button(egui::RichText::new("●").color(dot_color).size(10.0)).on_hover_text("Arm for Recording").clicked()
-                                {
-                                    *armed = !*armed;
-                                }
-                                ui.label(egui::RichText::new(*name).color(theme::TEXT_PRIMARY).size(11.5));
-                            });
-                        }
+                        self.draw_behavior_list(ui, true);
                     });
                     if self.workspace == WorkspaceKind::Stream {
                         ui.add_space(6.0);
@@ -1027,6 +982,44 @@ fn track_color(track: TrackKind) -> Color32 {
     }
 }
 
+impl StudioTabViewer<'_> {
+    /// The active puppet's behaviours. Edits from the list run as engine commands.
+    fn draw_behavior_list(&mut self, ui: &mut egui::Ui, show_arm: bool) {
+        let puppet = self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()).cloned();
+        let Some(puppet) = puppet else {
+            return;
+        };
+        let outcome = behavior_list::draw(ui, &puppet, &mut self.state.behavior_list, show_arm);
+        if let Some(status) = outcome.status {
+            self.state.status_message = Some(status);
+        }
+        for edit in outcome.edits {
+            if let Err(err) = self.session.execute(edit.command, &edit.args) {
+                self.state.status_message = Some(err.to_string());
+            }
+        }
+    }
+}
+
+/// What the stage animates for a puppet, from its behaviours: a behaviour that
+/// is off (or missing) leaves its motion out.
+struct StageMotion {
+    drag_stretch: Option<f32>,
+    walk: Option<WalkParams>,
+    breathing: Option<BreathingParams>,
+}
+
+impl StageMotion {
+    fn of(puppet: Option<&Puppet>) -> Self {
+        let find = |kind: BehaviorKind| puppet.and_then(|p| p.behaviors.iter().find(|b| b.kind == kind && b.enabled));
+        Self {
+            drag_stretch: find(BehaviorKind::HandDrag).map(behavior::drag_stretch),
+            walk: find(BehaviorKind::Walk).map(behavior::walk_params),
+            breathing: find(BehaviorKind::Breathing).map(behavior::breathing_params),
+        }
+    }
+}
+
 fn search_box(ui: &mut egui::Ui, value: &mut String, hint: &str) {
     ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
 }
@@ -1036,15 +1029,6 @@ fn property_text_row(ui: &mut egui::Ui, label: &str, value: &str) {
         ui.label(egui::RichText::new(label).color(theme::TEXT_MUTED).size(11.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(egui::RichText::new(value).color(theme::TEXT_PRIMARY).size(11.0));
-        });
-    });
-}
-
-fn property_slider_row(ui: &mut egui::Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).color(theme::TEXT_MUTED).size(11.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::DragValue::new(value).range(range).suffix(suffix).speed(0.5));
         });
     });
 }
@@ -1168,6 +1152,9 @@ struct PuppetDrawParams<'a> {
     time_sec: f32,
     walk_dir: f32,
     walk_time: f32,
+    walk: WalkParams,
+    /// `None` when breathing is off.
+    breathing: Option<BreathingParams>,
 }
 
 fn draw_clean_room_puppet(painter: &egui::Painter, p: &PuppetDrawParams<'_>) {
@@ -1175,8 +1162,8 @@ fn draw_clean_room_puppet(painter: &egui::Painter, p: &PuppetDrawParams<'_>) {
     let scale = p.scale;
     let pose = p.pose;
     let viseme = p.viseme;
-    let (breath_scale, breath_dy) = BreathingParams::default().sample(p.time_sec);
-    let walk = sample_walk_cycle(p.walk_time, p.walk_dir, WalkParams::default());
+    let (breath_scale, breath_dy) = p.breathing.map_or((1.0, 0.0), |breathing| breathing.sample(p.time_sec));
+    let walk = sample_walk_cycle(p.walk_time, p.walk_dir, p.walk);
     let head_center = Pos2::new(center.x + pose.head_offset.x * 20.0, center.y - scale * 0.32 + pose.head_offset.y * 20.0 + breath_dy * 0.5);
     let torso_rect = Rect::from_center_size(
         Pos2::new(center.x, center.y + scale * 0.45 + breath_dy),

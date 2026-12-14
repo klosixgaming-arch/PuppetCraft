@@ -17,6 +17,16 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8C, 0x8C, 0x8C);
 pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x5A, 0x5A, 0x5A);
 
+/// Behaviour list in the Properties panel.
+pub const FONT_SIZE_BEHAVIOR: f32 = 11.5;
+pub const BEHAVIOR_ICON_SIZE: f32 = 18.0;
+pub const ARM_DOT_RADIUS: f32 = 4.5;
+pub const ARM_RING_WIDTH: f32 = 1.5;
+/// Much smaller than [`ARM_DOT_RADIUS`], so "nothing to record" reads by size, not colour.
+pub const ARM_NO_INPUT_RADIUS: f32 = 1.5;
+pub const DIAL_STROKE_WIDTH: f32 = 1.5;
+pub const FOCUS_CORNER_RADIUS: f32 = 2.0;
+
 pub const ACCENT_BLUE: Color32 = Color32::from_rgb(0x26, 0x80, 0xEB);
 pub const ACCENT_BLUE_TEXT: Color32 = Color32::from_rgb(0x4B, 0x9C, 0xFF);
 pub const RECORD_RED: Color32 = Color32::from_rgb(0xE0, 0x46, 0x46);

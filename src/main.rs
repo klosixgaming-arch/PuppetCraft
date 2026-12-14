@@ -1,4 +1,5 @@
 mod app;
+mod behavior_list;
 mod home;
 mod menu;
 mod panels;
