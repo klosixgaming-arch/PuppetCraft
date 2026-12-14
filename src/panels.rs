@@ -14,7 +14,7 @@ use puppetcraft_rig::{
 
 use crate::selection_properties;
 use crate::theme;
-use crate::timeline_view::{self, TimeAxis, text as timeline_text, visible_frames};
+use crate::timeline_view::{self, TimeAxis, ZoomRequest, text as timeline_text, visible_frames};
 use crate::transport_bar;
 use crate::workspace::{PanelId, WorkspaceKind};
 
@@ -41,6 +41,10 @@ pub struct PanelState {
     pub triggers_search: String,
     pub properties_search: String,
     pub timeline_search: String,
+    /// Timeline zoom and scroll as (pixels per frame, first visible frame); `None` until zoomed or scrolled.
+    pub timeline_view: Option<(f32, f64)>,
+    /// A zoom asked for by a shortcut, applied when the timeline next draws.
+    pub timeline_zoom_request: Option<ZoomRequest>,
     pub selected_project_row: usize,
     pub controls_sub_tab: ControlsSubTab,
     pub active_rig_tool: RigTool,
@@ -75,6 +79,8 @@ impl Default for PanelState {
             triggers_search: String::new(),
             properties_search: String::new(),
             timeline_search: String::new(),
+            timeline_view: None,
+            timeline_zoom_request: None,
             selected_project_row: 2,
             controls_sub_tab: ControlsSubTab::Perform,
             active_rig_tool: RigTool::Select,
@@ -761,8 +767,35 @@ impl StudioTabViewer<'_> {
             let _ = ui.allocate_rect(rect, egui::Sense::hover());
             let painter = ui.painter_at(rect);
             let duration = timeline.duration_frames;
-            let axis = TimeAxis::fit(rect.min.x + theme::TIMELINE_UNIT_GUTTER, rect.width() - theme::TIMELINE_UNIT_GUTTER, visible_frames(duration));
+            let playhead = self.session.transport().frame();
+            let lane_left = rect.min.x + theme::TIMELINE_UNIT_GUTTER;
+            let lane_width = rect.width() - theme::TIMELINE_UNIT_GUTTER;
+            // Until zoomed or scrolled, the view shows the scene and a little past its end and follows resizing.
+            let mut axis = self.state.timeline_view.map_or_else(
+                || TimeAxis::fit(lane_left, lane_width, visible_frames(duration)),
+                |(px_per_frame, first_frame)| TimeAxis { origin_x: lane_left - first_frame as f32 * px_per_frame, px_per_frame },
+            );
+            let mut view_changed = false;
+            if let Some(request) = self.state.timeline_zoom_request.take() {
+                axis = match request {
+                    ZoomRequest::In => timeline_view::zoom_anchored(&axis, playhead as f64, theme::TIMELINE_ZOOM_STEP),
+                    ZoomRequest::Out => timeline_view::zoom_anchored(&axis, playhead as f64, 1.0 / theme::TIMELINE_ZOOM_STEP),
+                    ZoomRequest::Fit => timeline_view::fit_scene(lane_left, lane_width, duration),
+                };
+                view_changed = true;
+            }
+            // Sideways scrolling over the timeline pans it; the plain wheel does not zoom.
+            let scroll_x = if ui.rect_contains_pointer(rect) { ui.input(|i| i.smooth_scroll_delta.x) } else { 0.0 };
+            if scroll_x != 0.0 {
+                axis.origin_x += scroll_x;
+                view_changed = true;
+            }
+            axis.origin_x = axis.origin_x.min(lane_left);
+            if view_changed {
+                self.state.timeline_view = Some((axis.px_per_frame, f64::from((lane_left - axis.origin_x) / axis.px_per_frame)));
+            }
             let scene_end_x = axis.x_of(duration as f64);
+            let first_visible_frame = axis.frame_at(lane_left);
 
             // Work-area strip, then the frame ruler, then the minutes:seconds ruler.
             let work_strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), theme::TIMELINE_WORK_AREA_HEIGHT));
@@ -786,9 +819,22 @@ impl StudioTabViewer<'_> {
             for (ruler, unit) in [(frame_ruler, timeline_text::FRAMES_UNIT), (time_ruler, timeline_text::TIME_UNIT)] {
                 painter.text(Pos2::new(ruler.min.x + 4.0, ruler.center().y), egui::Align2::LEFT_CENTER, unit, label_font.clone(), theme::TEXT_MUTED);
             }
+            // Everything time-based is clipped to the lanes, right of the unit labels.
+            let painter = painter.with_clip_rect(Rect::from_min_max(Pos2::new(lane_left, rect.min.y), rect.max));
             let tick = |ruler: Rect, x: f32| [Pos2::new(x, ruler.max.y - theme::TIMELINE_TICK_LENGTH), Pos2::new(x, ruler.max.y)];
             let step = timeline_view::frame_step(&axis, theme::TIMELINE_MIN_LABEL_SPACING);
-            let mut frame = 0;
+            if let Some(minor) = timeline_view::minor_step(step).filter(|m| *m as f32 * axis.px_per_frame >= theme::TIMELINE_MIN_TICK_SPACING) {
+                let mut frame = first_visible_frame / minor * minor;
+                while axis.x_of(frame as f64) <= rect.max.x {
+                    let x = axis.x_of(frame as f64);
+                    painter.line_segment(
+                        [Pos2::new(x, frame_ruler.max.y - theme::TIMELINE_MINOR_TICK_LENGTH), Pos2::new(x, frame_ruler.max.y)],
+                        Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+                    );
+                    frame += minor;
+                }
+            }
+            let mut frame = first_visible_frame / step * step;
             while axis.x_of(frame as f64) <= rect.max.x {
                 let x = axis.x_of(frame as f64);
                 painter.line_segment(tick(frame_ruler, x), Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
@@ -802,7 +848,8 @@ impl StudioTabViewer<'_> {
                 frame += step;
             }
             let seconds_step = timeline_view::second_step(&axis, scene.fps, theme::TIMELINE_MIN_LABEL_SPACING);
-            let mut seconds = 0;
+            let rate = f64::from(scene.fps.max(1.0));
+            let mut seconds = (first_visible_frame as f64 / rate) as u64 / seconds_step * seconds_step;
             while scene.fps > 0.0 && axis.x_of_seconds(seconds, scene.fps) <= rect.max.x {
                 let x = axis.x_of_seconds(seconds, scene.fps);
                 painter.line_segment(tick(time_ruler, x), Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
@@ -830,8 +877,8 @@ impl StudioTabViewer<'_> {
 
             // Rulers: click or drag sets the playhead to a whole frame; arrow keys step it.
             let ruler_response = ui.interact(rulers, ui.id().with("timeline_rulers"), egui::Sense::click_and_drag());
-            let playhead = self.session.transport().frame();
             ruler_response.widget_info(|| egui::WidgetInfo::slider(true, playhead as f64, timeline_text::PLAYHEAD));
+            // A drag that started on the rulers keeps following the pointer's x after it leaves them.
             if ruler_response.clicked() || ruler_response.dragged() {
                 if let Some(pointer) = ruler_response.interact_pointer_pos() {
                     commands.push(("transport.set_frame", serde_json::json!({ "frame": axis.frame_at(pointer.x) })));
@@ -858,12 +905,14 @@ impl StudioTabViewer<'_> {
             let bars = scene
                 .puppets
                 .iter()
-                .map(|p| (Selection::Puppet(p.id.clone()), p.name.clone(), 0, duration, theme::TIMELINE_PUPPET_BAR, timeline_text::PUPPET_KIND))
+                .map(|p| (Selection::Puppet(p.id.clone()), p.name.clone(), 0, duration, theme::TIMELINE_PUPPET_BAR, timeline_text::PUPPET_KIND, None))
                 .chain(timeline.takes.iter().map(|t| {
-                    (Selection::Take(t.id.clone()), t.name.clone(), t.start_frame, t.end_frame, track_color(t.track), track_label(t.track))
+                    (Selection::Take(t.id.clone()), t.name.clone(), t.start_frame, t.end_frame, track_color(t.track), track_label(t.track), Some(t))
                 }));
-            for (index, (target, name, start, end, fill, kind)) in bars.enumerate() {
-                let bar = row_rect(index, axis.x_of(start as f64), axis.x_of(end as f64));
+            let mut row = 0;
+            for (target, name, start, end, fill, kind, take) in bars {
+                let bar = row_rect(row, axis.x_of(start as f64), axis.x_of(end as f64));
+                row += 1;
                 let selected = selection == target;
                 let response = ui.interact(bar, ui.id().with(("timeline_bar", &target)), egui::Sense::click());
                 any_bar_hovered |= response.hovered();
@@ -892,9 +941,11 @@ impl StudioTabViewer<'_> {
                 let text_color = if selected { theme::TAKE_SELECTED_TEXT } else { theme::TAKE_LABEL_TEXT };
                 let galley = painter.layout_no_wrap(name.clone(), egui::FontId::proportional(theme::FONT_SIZE_TAKE_LABEL), text_color);
                 if selected || galley.size().x + theme::TIMELINE_LABEL_PADDING * 2.0 <= bar.width() {
-                    let pos = Pos2::new(bar.min.x + theme::TIMELINE_LABEL_PADDING, bar.center().y - galley.size().y / 2.0);
-                    painter.with_clip_rect(bar.intersect(rect)).galley(pos, galley, text_color);
+                    let pos = Pos2::new(bar.min.x.max(lane_left) + theme::TIMELINE_LABEL_PADDING, bar.center().y - galley.size().y / 2.0);
+                    painter.with_clip_rect(bar.intersect(painter.clip_rect())).galley(pos, galley, text_color);
                 }
+                // The name is always available on hover, even when the bar is too narrow to show it.
+                let response = response.on_hover_text(timeline_text::bar_tooltip(&name, kind));
                 if response.clicked() {
                     commands.push(match &target {
                         Selection::Puppet(id) => ("selection.select_puppet", serde_json::json!({ "puppet": id })),
@@ -904,6 +955,33 @@ impl StudioTabViewer<'_> {
                 }
                 if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     commands.push(("selection.clear", serde_json::json!({})));
+                }
+
+                // A mouth-sync take has a child row of mouth shapes, highlighted with its take.
+                if let Some(take) = take.filter(|t| matches!(t.payload, TakePayload::LipSync(_))) {
+                    let child = row_rect(row, axis.x_of(start as f64), axis.x_of(end as f64));
+                    row += 1;
+                    let backdrop = if selected { theme::TIMELINE_CHILD_ROW_SELECTED } else { theme::TIMELINE_CHILD_ROW };
+                    painter.rect_filled(child, CornerRadius::ZERO, backdrop);
+                    for segment in timeline_view::viseme_segments(take) {
+                        if segment.viseme == Viseme::Neutral {
+                            continue; // silence stays a dark gap
+                        }
+                        let seg = Rect::from_min_max(
+                            Pos2::new(axis.x_of(segment.start as f64), child.min.y + 1.0),
+                            Pos2::new(axis.x_of(segment.end as f64), child.max.y - 1.0),
+                        );
+                        painter.rect_filled(seg.shrink2(Vec2::new(0.5, 0.0)), CornerRadius::ZERO, theme::TIMELINE_VISEME_SEGMENT);
+                        let letter = timeline_text::viseme_letter(segment.viseme);
+                        let galley = painter.layout_no_wrap(
+                            letter.to_owned(),
+                            egui::FontId::proportional(theme::FONT_SIZE_TAKE_LABEL),
+                            theme::TAKE_LABEL_TEXT,
+                        );
+                        if galley.size().x + theme::TIMELINE_LABEL_PADDING <= seg.width() {
+                            painter.galley(seg.center() - galley.size() / 2.0, galley, theme::TAKE_LABEL_TEXT);
+                        }
+                    }
                 }
             }
             // A click on empty lane space selects nothing.

@@ -46,6 +46,15 @@ pub const TIMELINE_TAKE_RADIUS: u8 = 3;
 pub const TIMELINE_SELECTED_OUTLINE: f32 = 2.0;
 pub const TIMELINE_LABEL_PADDING: f32 = 5.0;
 pub const TIMELINE_PLAYHEAD_HEAD: f32 = 10.0;
+/// Zoom factor of one zoom-in/zoom-out key press.
+pub const TIMELINE_ZOOM_STEP: f32 = 1.5;
+pub const TIMELINE_MINOR_TICK_LENGTH: f32 = 3.0;
+/// Minor ticks closer than this are left out.
+pub const TIMELINE_MIN_TICK_SPACING: f32 = 6.0;
+pub const TIMELINE_CHILD_ROW: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+/// A child row under the selected take.
+pub const TIMELINE_CHILD_ROW_SELECTED: Color32 = Color32::from_rgb(0x1F, 0x3A, 0x5C);
+pub const TIMELINE_VISEME_SEGMENT: Color32 = Color32::from_rgb(0x4E, 0x5E, 0x40);
 pub const FONT_SIZE_RULER: f32 = 9.5;
 pub const FONT_SIZE_TAKE_LABEL: f32 = 10.0;
 /// Lanes past the scene's end are darker than the lanes inside it (`BG_APP`).

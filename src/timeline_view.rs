@@ -10,6 +10,30 @@ pub mod text {
     pub const PLAYHEAD: &str = "Playhead";
     pub const PUPPET_KIND: &str = "Puppet";
 
+    /// Hover text of a timeline bar: its name, then what it records.
+    pub fn bar_tooltip(name: &str, kind: &str) -> String {
+        format!("{name} – {kind}")
+    }
+
+    /// Short label of a mouth shape in the mouth-shape row.
+    pub fn viseme_letter(viseme: puppetcraft_lipsync::Viseme) -> &'static str {
+        use puppetcraft_lipsync::Viseme;
+        match viseme {
+            Viseme::Neutral => "",
+            Viseme::Ah => "Ah",
+            Viseme::D => "D",
+            Viseme::Ee => "Ee",
+            Viseme::F => "F",
+            Viseme::L => "L",
+            Viseme::M => "M",
+            Viseme::Oh => "Oh",
+            Viseme::R => "R",
+            Viseme::S => "S",
+            Viseme::Uh => "Uh",
+            Viseme::Woo => "W",
+        }
+    }
+
     /// Accessible name of a timeline bar: what it is, then its name.
     pub fn bar_name(kind: &str, name: &str) -> String {
         format!("{kind}: {name}")
@@ -52,6 +76,75 @@ impl TimeAxis {
     pub fn x_of_seconds(&self, seconds: u64, fps: f32) -> f32 {
         self.x_of(seconds as f64 * f64::from(fps))
     }
+}
+
+use puppetcraft_doc::{Take, TakePayload};
+use puppetcraft_lipsync::Viseme;
+
+/// A zoom asked for by a shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomRequest {
+    In,
+    Out,
+    /// The scene exactly fills the lanes.
+    Fit,
+}
+
+/// One mouth shape held over `[start, end)` frames of the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisemeSegment {
+    pub start: u64,
+    pub end: u64,
+    pub viseme: Viseme,
+}
+
+/// The mouth shapes of a mouth-sync take as consecutive segments in scene
+/// frames, clipped to the take. Other takes have none.
+#[must_use]
+pub fn viseme_segments(take: &Take) -> Vec<VisemeSegment> {
+    let TakePayload::LipSync(keys) = &take.payload else {
+        return Vec::new();
+    };
+    let starts: Vec<(u64, Viseme)> =
+        keys.iter().map(|k| (take.start_frame.saturating_add(k.frame), k.viseme)).filter(|(f, _)| *f < take.end_frame).collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, &(start, viseme))| {
+            let end = starts.get(i + 1).map_or(take.end_frame, |next| next.0).max(start);
+            VisemeSegment { start, end, viseme }
+        })
+        .filter(|segment| segment.end > segment.start)
+        .collect()
+}
+
+/// Zoom limits: from the whole scene squeezed to a few pixels per second, up to
+/// this many pixels per frame.
+pub const MAX_PX_PER_FRAME: f32 = 60.0;
+pub const MIN_PX_PER_FRAME: f32 = 0.01;
+
+/// Zooms by `factor` keeping `anchor_frame` at the same x (the playhead stays
+/// put; later frames stretch to the right). The scale stays within the limits.
+#[must_use]
+pub fn zoom_anchored(axis: &TimeAxis, anchor_frame: f64, factor: f32) -> TimeAxis {
+    let anchor_x = axis.x_of(anchor_frame);
+    let factor = if factor.is_finite() && factor > 0.0 { factor } else { 1.0 };
+    let px_per_frame = (axis.px_per_frame * factor).clamp(MIN_PX_PER_FRAME, MAX_PX_PER_FRAME);
+    TimeAxis { origin_x: anchor_x - anchor_frame as f32 * px_per_frame, px_per_frame }
+}
+
+/// The axis that makes the scene exactly fill the lanes: frame 0 at the left
+/// edge and the end of the scene at the right edge.
+#[must_use]
+pub fn fit_scene(lane_left: f32, lane_width: f32, duration_frames: u64) -> TimeAxis {
+    TimeAxis::fit(lane_left, lane_width, duration_frames)
+}
+
+/// Unlabelled ticks between labels: a fifth of the label step where it divides
+/// evenly, else a half, else none.
+#[must_use]
+pub fn minor_step(major: u64) -> Option<u64> {
+    [5, 2].into_iter().find(|d| major >= *d && major % d == 0).map(|d| major / d)
 }
 
 /// Frames to show: the scene and some room past its end, where the lanes are
@@ -130,5 +223,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn zooming_keeps_the_anchor_frame_in_place_and_stretches_later_frames_right() {
+        let axis = TimeAxis::fit(40.0, 800.0, 400);
+        let anchor = 123.0;
+        for factor in [2.0_f32, 0.5] {
+            let zoomed = zoom_anchored(&axis, anchor, factor);
+            assert!((zoomed.x_of(anchor) - axis.x_of(anchor)).abs() < 0.01, "factor {factor}");
+            let later = anchor + 50.0;
+            if factor > 1.0 {
+                assert!(zoomed.x_of(later) > axis.x_of(later), "zoom in moves later frames right");
+            } else {
+                assert!(zoomed.x_of(later) < axis.x_of(later), "zoom out pulls later frames left");
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_stops_at_its_limits_without_moving_the_anchor() {
+        let mut axis = TimeAxis::fit(40.0, 800.0, 400);
+        for _ in 0..40 {
+            axis = zoom_anchored(&axis, 10.0, 2.0);
+        }
+        assert!(axis.px_per_frame <= MAX_PX_PER_FRAME);
+        for _ in 0..80 {
+            axis = zoom_anchored(&axis, 10.0, 0.5);
+        }
+        assert!(axis.px_per_frame >= MIN_PX_PER_FRAME);
+        assert!(axis.x_of(10.0).is_finite());
+    }
+
+    #[test]
+    fn fit_puts_the_scene_end_on_the_right_edge() {
+        for duration in [1_u64, 24, 361, 9_999] {
+            let axis = fit_scene(40.0, 800.0, duration);
+            assert!((axis.x_of(0.0) - 40.0).abs() < 0.01);
+            assert!((axis.x_of(duration as f64) - 840.0).abs() < 0.05, "{duration}");
+        }
+    }
+
+    #[test]
+    fn minor_ticks_divide_the_label_step() {
+        for major in [1_u64, 2, 5, 10, 25, 50, 100, 250, 1_000] {
+            if let Some(minor) = minor_step(major) {
+                assert!(minor < major && major % minor == 0, "{major} / {minor}");
+            }
+        }
+        assert!(minor_step(5).is_some(), "label steps of 5 get minor ticks");
+    }
+
+    #[test]
+    fn mouth_shape_segments_tile_the_take_in_order_and_stop_at_its_end() {
+        use puppetcraft_lipsync::VisemeKey;
+        let key = |frame, viseme| VisemeKey { frame, viseme, energy: 0.5 };
+        let take = Take {
+            id: "t".to_owned(),
+            track: puppetcraft_doc::TrackKind::LipSync,
+            name: "t".to_owned(),
+            start_frame: 100,
+            end_frame: 130,
+            blend_in_frames: 0,
+            blend_out_frames: 0,
+            muted: false,
+            locked: false,
+            payload: TakePayload::LipSync(vec![key(0, Viseme::Ah), key(10, Viseme::Neutral), key(12, Viseme::Oh), key(40, Viseme::Ee)]),
+        };
+        let segments = viseme_segments(&take);
+        assert!(!segments.is_empty());
+        assert_eq!(segments.first().map(|s| s.start), Some(take.start_frame));
+        assert_eq!(segments.last().map(|s| s.end), Some(take.end_frame), "the last shape is held to the take's end");
+        assert!(segments.windows(2).all(|w| w[0].end == w[1].start), "no gaps or overlaps between segments");
+        assert!(segments.iter().all(|s| s.viseme != Viseme::Ee), "a key after the take's end is dropped");
     }
 }

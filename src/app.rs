@@ -10,6 +10,7 @@ use crate::menu::{self, MenuAction, MenuSettings};
 use crate::panels::{PanelState, StudioTabViewer};
 use crate::shortcuts::{self, Action};
 use crate::theme;
+use crate::timeline_view::ZoomRequest;
 use crate::workspace::{WorkspaceKind, WorkspaceManager};
 
 pub const RELEASE_STAGE: &str = "early alpha";
@@ -261,6 +262,9 @@ impl PuppetCraftApp {
                 Action::Preferences => menu_actions.push(MenuAction::ShowPreferences),
                 Action::KeyboardShortcuts => menu_actions.push(MenuAction::ShowShortcuts),
                 Action::Workspace(kind) => menu_actions.push(MenuAction::SwitchWorkspace(kind)),
+                Action::TimelineZoomIn => self.panel_state.timeline_zoom_request = Some(ZoomRequest::In),
+                Action::TimelineZoomOut => self.panel_state.timeline_zoom_request = Some(ZoomRequest::Out),
+                Action::TimelineZoomFit => self.panel_state.timeline_zoom_request = Some(ZoomRequest::Fit),
             }
         }
     }

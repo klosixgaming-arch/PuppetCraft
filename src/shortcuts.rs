@@ -22,6 +22,9 @@ pub enum Action {
     Preferences,
     KeyboardShortcuts,
     Workspace(WorkspaceKind),
+    TimelineZoomIn,
+    TimelineZoomOut,
+    TimelineZoomFit,
 }
 
 pub struct Binding {
@@ -58,6 +61,9 @@ pub const BINDINGS: &[Binding] = &[
     bind(Action::Workspace(WorkspaceKind::Stream), ALT_SHIFT, Key::Num4, "Workspace: Stream"),
     bind(Action::PreviousFrame, Modifiers::COMMAND, Key::ArrowLeft, "Previous Frame"),
     bind(Action::NextFrame, Modifiers::COMMAND, Key::ArrowRight, "Next Frame"),
+    bind(Action::TimelineZoomIn, Modifiers::NONE, Key::Equals, "Timeline: Zoom In"),
+    bind(Action::TimelineZoomOut, Modifiers::NONE, Key::Minus, "Timeline: Zoom Out"),
+    bind(Action::TimelineZoomFit, Modifiers::NONE, Key::Backslash, "Timeline: Fit Scene"),
     bind(Action::PlayStop, Modifiers::NONE, Key::Space, "Play / Stop"),
     bind(Action::GoToStart, Modifiers::NONE, Key::Home, "Go to Start"),
 ];
