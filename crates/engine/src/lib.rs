@@ -1,3 +1,5 @@
+pub mod transport;
+
 use std::path::{Path, PathBuf};
 
 use puppetcraft_capture::FacePose;
@@ -7,6 +9,7 @@ use puppetcraft_render::{encode_png, render_frame};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use transport::{MAX_SPEED, MIN_SPEED, Timecode, Transport};
 
 const PROJECT_FORMAT_VERSION: u32 = 1;
 
@@ -32,6 +35,10 @@ pub enum EngineError {
     LipSync(#[from] LipSyncError),
     #[error("unsupported project format version: {0}")]
     UnsupportedProjectVersion(u32),
+    #[error("invalid argument for {command}: {reason}")]
+    InvalidArgument { command: String, reason: String },
+    #[error("{0} needs an active scene, and the document has none")]
+    NoActiveScene(String),
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
 }
@@ -71,6 +78,7 @@ pub struct CommandSpec {
 pub struct Session {
     pub document: Document,
     pub access: AccessPolicy,
+    transport: Transport,
     undo_stack: Vec<Document>,
     redo_stack: Vec<Document>,
 }
@@ -84,7 +92,13 @@ impl Default for Session {
 impl Session {
     #[must_use]
     pub fn new(document: Document) -> Self {
-        Self { document, access: AccessPolicy::default(), undo_stack: Vec::new(), redo_stack: Vec::new() }
+        Self { document, access: AccessPolicy::default(), transport: Transport::default(), undo_stack: Vec::new(), redo_stack: Vec::new() }
+    }
+
+    /// Play/stop state, playhead and speed. Change it with the `transport.*` commands.
+    #[must_use]
+    pub fn transport(&self) -> &Transport {
+        &self.transport
     }
 
     #[must_use]
@@ -143,6 +157,47 @@ impl Session {
             },
             CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
             CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
+            CommandSpec {
+                id: "transport.toggle_play".to_owned(),
+                label: "Play/Stop".to_owned(),
+                description: "Start playback if stopped, stop it if playing. The playhead stays where it is.".to_owned(),
+            },
+            CommandSpec { id: "transport.play".to_owned(), label: "Play".to_owned(), description: "Start playback from the playhead.".to_owned() },
+            CommandSpec {
+                id: "transport.stop".to_owned(),
+                label: "Stop".to_owned(),
+                description: "Stop playback, leaving the playhead where it is.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.go_to_start".to_owned(),
+                label: "Go to Start".to_owned(),
+                description: "Move the playhead to the first frame.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.previous_frame".to_owned(),
+                label: "Previous Frame".to_owned(),
+                description: "Move the playhead back one frame, stopping at the first frame.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.next_frame".to_owned(),
+                label: "Next Frame".to_owned(),
+                description: "Move the playhead forward one frame, stopping at the scene's last frame.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.set_frame".to_owned(),
+                label: "Set Playhead".to_owned(),
+                description: "Move the playhead to {\"frame\": n}, rounded to a whole frame and kept inside the scene.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.set_speed".to_owned(),
+                label: "Set Playback Speed".to_owned(),
+                description: format!("Set playback speed to {{\"speed\": x}} times real time, kept within {MIN_SPEED}..={MAX_SPEED}."),
+            },
+            CommandSpec {
+                id: "transport.advance".to_owned(),
+                label: "Advance Playback".to_owned(),
+                description: "While playing, move the playhead by {\"seconds\": t} of elapsed time at the scene rate and speed, looping inside the work area (or the scene) and stopping on a stop marker.".to_owned(),
+            },
         ]
     }
 
@@ -151,6 +206,7 @@ impl Session {
             "doc.new" => {
                 self.push_undo();
                 self.document = Document::sample();
+                self.transport = Transport::default();
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title }))
             }
             "doc.rename" => {
@@ -179,6 +235,7 @@ impl Session {
                 }
                 self.push_undo();
                 self.document = envelope.document;
+                self.keep_playhead_in_scene();
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title, "scenes": self.document.scenes.len() }))
             }
             "lipsync.compute" => {
@@ -236,6 +293,7 @@ impl Session {
                     timeline: Timeline::default(),
                 });
                 self.document.active_scene = self.document.scenes.len() - 1;
+                self.keep_playhead_in_scene();
                 Ok(serde_json::json!({ "ok": true, "scene_index": self.document.active_scene, "name": name }))
             }
             "scene.snapshot" => {
@@ -354,6 +412,7 @@ impl Session {
                 if let Some(prev) = self.undo_stack.pop() {
                     let current = std::mem::replace(&mut self.document, prev);
                     self.redo_stack.push(current);
+                    self.keep_playhead_in_scene();
                     Ok(serde_json::json!({ "ok": true, "undone": true }))
                 } else {
                     Ok(serde_json::json!({ "ok": true, "undone": false }))
@@ -363,12 +422,68 @@ impl Session {
                 if let Some(next) = self.redo_stack.pop() {
                     let current = std::mem::replace(&mut self.document, next);
                     self.undo_stack.push(current);
+                    self.keep_playhead_in_scene();
                     Ok(serde_json::json!({ "ok": true, "redone": true }))
                 } else {
                     Ok(serde_json::json!({ "ok": true, "redone": false }))
                 }
             }
+            id if id.starts_with("transport.") => self.execute_transport(id, args),
             other => Err(EngineError::UnknownCommand(other.to_owned())),
+        }
+    }
+
+    /// Transport commands change playback state, not the document, so they never touch undo history.
+    fn execute_transport(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let scene = self.document.scenes.get(self.document.active_scene).ok_or_else(|| EngineError::NoActiveScene(command_id.to_owned()))?;
+        let (fps, duration, timeline) = (scene.fps, scene.timeline.duration_frames, &scene.timeline);
+        let transport = &mut self.transport;
+        match command_id {
+            "transport.toggle_play" => transport.set_playing(!transport.playing()),
+            "transport.play" => transport.set_playing(true),
+            "transport.stop" => transport.set_playing(false),
+            "transport.go_to_start" => transport.set_frame(0, duration),
+            "transport.previous_frame" => transport.step(-1, duration),
+            "transport.next_frame" => transport.step(1, duration),
+            "transport.set_frame" => {
+                let frame = number_arg(command_id, args, "frame")?;
+                // Negative frames land on 0; `as` saturates the rest into range.
+                transport.set_frame(frame.round().max(0.0) as u64, duration);
+            }
+            "transport.set_speed" => {
+                let speed = number_arg(command_id, args, "speed")?;
+                if !transport.set_speed(speed as f32) {
+                    return Err(invalid(command_id, "speed must be a positive number"));
+                }
+            }
+            "transport.advance" => {
+                let seconds = number_arg(command_id, args, "seconds")?;
+                if seconds < 0.0 {
+                    return Err(invalid(command_id, "seconds must not be negative"));
+                }
+                advance_on_timeline(transport, seconds, fps, timeline);
+            }
+            other => return Err(EngineError::UnknownCommand(other.to_owned())),
+        }
+        let timecode = Timecode::from_frame(transport.frame(), fps).to_string();
+        Ok(serde_json::json!({
+            "ok": true,
+            "playing": transport.playing(),
+            "frame": transport.frame(),
+            "speed": transport.speed(),
+            "timecode": timecode,
+        }))
+    }
+
+    fn active_scene(&self) -> Option<&Scene> {
+        self.document.scenes.get(self.document.active_scene)
+    }
+
+    /// After the document changed under the transport (new, open, undo, redo,
+    /// new scene), keep the playhead inside the active scene.
+    fn keep_playhead_in_scene(&mut self) {
+        if let Some(duration) = self.active_scene().map(|scene| scene.timeline.duration_frames) {
+            self.transport.clamp_to(duration);
         }
     }
 
@@ -376,6 +491,47 @@ impl Session {
         self.undo_stack.push(self.document.clone());
         self.redo_stack.clear();
     }
+}
+
+/// Advances playback the way the timeline asks: inside the work area while it
+/// is on, otherwise the whole scene; looping back to the start at the end; and
+/// stopping on the first stop marker passed.
+fn advance_on_timeline(transport: &mut Transport, seconds: f64, fps: f32, timeline: &Timeline) {
+    if !transport.playing() {
+        return;
+    }
+    let duration = timeline.duration_frames;
+    let (start, end) = if timeline.work_area.enabled {
+        (timeline.work_area.start_frame.min(duration), timeline.work_area.end_frame.min(duration))
+    } else {
+        (0, duration)
+    };
+    let end = end.max(start.saturating_add(1));
+    let before = transport.frame();
+    // One frame past the range, so reaching `end` is what loops, as frame `end - 1` still plays.
+    transport.advance(seconds, fps, end.saturating_add(1));
+    if !transport.playing() {
+        transport.set_frame(start, duration);
+        transport.set_playing(true);
+        return;
+    }
+    let after = transport.frame();
+    let stop = timeline.markers.iter().filter(|m| m.kind == MarkerKind::Stop && m.frame > before && m.frame <= after).map(|m| m.frame).min();
+    if let Some(frame) = stop {
+        transport.set_frame(frame, duration);
+        transport.set_playing(false);
+    }
+}
+
+fn number_arg(command: &str, args: &serde_json::Value, key: &str) -> Result<f64, EngineError> {
+    args.get(key)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| invalid(command, &format!("expected a number in \"{key}\"")))
+}
+
+fn invalid(command: &str, reason: &str) -> EngineError {
+    EngineError::InvalidArgument { command: command.to_owned(), reason: reason.to_owned() }
 }
 
 #[cfg(test)]
@@ -407,5 +563,76 @@ mod tests {
         session.access.read_roots = vec![PathBuf::from("/allowed/read")];
         let err = session.execute("puppet.import", &serde_json::json!({ "path": "/forbidden/demo.psd" })).unwrap_err();
         assert!(matches!(err, EngineError::AccessDenied(_)));
+    }
+
+    #[test]
+    fn transport_commands_leave_undo_history_to_document_edits() {
+        let mut session = Session::default();
+        let original = session.document.title.clone();
+        session.execute("doc.rename", &serde_json::json!({ "title": "Live Puppet" })).unwrap();
+        session.execute("transport.next_frame", &serde_json::json!({})).unwrap();
+        session.execute("transport.toggle_play", &serde_json::json!({})).unwrap();
+        let frame = session.transport().frame();
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.document.title, original, "undo reverts the rename, not a transport step");
+        assert_eq!(session.transport().frame(), frame);
+        assert!(session.transport().playing());
+    }
+
+    #[test]
+    fn undoing_back_to_a_shorter_scene_keeps_the_playhead_inside_it() {
+        let mut short = Document::sample();
+        short.scenes[0].timeline.duration_frames = 10;
+        let mut session = Session::new(short);
+        session.execute("doc.new", &serde_json::json!({})).unwrap();
+        session.execute("transport.set_frame", &serde_json::json!({ "frame": u64::MAX })).unwrap();
+        assert!(session.transport().frame() >= 10);
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert!(session.transport().frame() < session.document.scenes[0].timeline.duration_frames);
+    }
+
+    #[test]
+    fn every_command_survives_hostile_arguments() {
+        let hostile = [
+            serde_json::json!(null),
+            serde_json::json!([]),
+            serde_json::json!("frame"),
+            serde_json::json!({ "frame": -1e300, "speed": -1, "seconds": -5, "title": 7 }),
+            serde_json::json!({ "frame": 1e300, "speed": 1e300, "seconds": 1e300 }),
+            serde_json::json!({ "frame": "12", "speed": "fast", "seconds": [] }),
+            serde_json::json!({ "frame": u64::MAX, "speed": 0, "seconds": 0 }),
+        ];
+        for spec in Session::commands() {
+            for args in &hostile {
+                for document in [Document::sample(), Document { scenes: Vec::new(), ..Document::sample() }] {
+                    let mut session = Session::new(document);
+                    let _ = session.execute("transport.play", &serde_json::json!({}));
+                    let _ = session.execute(&spec.id, args);
+                    let duration = session.active_scene().map_or(1, |scene| scene.timeline.duration_frames);
+                    assert!(session.transport().frame() < duration.max(1), "{} with {args}", spec.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn timeline_playback_loops_in_the_work_area_and_stops_on_a_stop_marker() {
+        let mut session = Session::default();
+        let timeline = &mut session.document.scenes[0].timeline;
+        timeline.markers.clear();
+        timeline.work_area = puppetcraft_doc::WorkArea { enabled: true, start_frame: 10, end_frame: 20 };
+        let fps = f64::from(session.document.scenes[0].fps);
+        let one_frame = serde_json::json!({ "seconds": 1.5 / fps });
+
+        session.execute("transport.set_frame", &serde_json::json!({ "frame": 19 })).unwrap();
+        session.execute("transport.play", &serde_json::json!({})).unwrap();
+        session.execute("transport.advance", &one_frame).unwrap();
+        assert!(session.transport().playing(), "playback loops instead of stopping");
+        assert_eq!(session.transport().frame(), 10, "back to the work area's start");
+
+        session.document.scenes[0].timeline.add_marker(15, "stop", MarkerKind::Stop);
+        session.execute("transport.advance", &serde_json::json!({ "seconds": 8.5 / fps })).unwrap();
+        assert!(!session.transport().playing());
+        assert_eq!(session.transport().frame(), 15, "stops on the marker it passed");
     }
 }
