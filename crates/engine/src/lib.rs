@@ -186,6 +186,11 @@ impl Session {
                 description: "Select {\"puppet\": id} in the active scene, replacing the selection.".to_owned(),
             },
             CommandSpec {
+                id: "selection.select_layer".to_owned(),
+                label: "Select Layer".to_owned(),
+                description: "Select {\"layer\": id}, a layer or group of a puppet in the active scene, replacing the selection.".to_owned(),
+            },
+            CommandSpec {
                 id: "selection.clear".to_owned(),
                 label: "Clear Selection".to_owned(),
                 description: "Select nothing; Properties then shows the scene.".to_owned(),
@@ -525,6 +530,7 @@ impl Session {
         let selection = match command_id {
             "selection.select_take" => Selection::Take(id_arg("take")?),
             "selection.select_puppet" => Selection::Puppet(id_arg("puppet")?),
+            "selection.select_layer" => Selection::Layer(id_arg("layer")?),
             "selection.clear" => Selection::None,
             other => return Err(EngineError::UnknownCommand(other.to_owned())),
         };
@@ -720,6 +726,7 @@ mod tests {
         for (command, args) in [
             ("selection.select_take", serde_json::json!({ "take": "no-such-take" })),
             ("selection.select_puppet", serde_json::json!({ "puppet": "no-such-puppet" })),
+            ("selection.select_layer", serde_json::json!({ "layer": "no-such-layer" })),
             ("selection.select_take", serde_json::json!({ "puppet": take })),
         ] {
             assert!(session.execute(command, &args).is_err(), "{command} {args}");

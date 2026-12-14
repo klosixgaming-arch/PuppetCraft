@@ -3,6 +3,7 @@
 //! not an undo step. Properties shows the selection's context.
 
 use puppetcraft_doc::Scene;
+use puppetcraft_rig::pick::ancestors;
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize)]
@@ -13,6 +14,8 @@ pub enum Selection {
     None,
     Puppet(String),
     Take(String),
+    /// A layer or group of one of the scene's puppets (rig mode).
+    Layer(String),
 }
 
 impl Selection {
@@ -23,6 +26,7 @@ impl Selection {
             Self::None => true,
             Self::Puppet(id) => scene.is_some_and(|scene| scene.puppets.iter().any(|puppet| puppet.id == *id)),
             Self::Take(id) => scene.is_some_and(|scene| scene.timeline.takes.iter().any(|take| take.id == *id)),
+            Self::Layer(id) => scene.is_some_and(|scene| scene.puppets.iter().any(|puppet| ancestors(&puppet.root, id).is_some())),
         }
     }
 }
