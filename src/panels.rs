@@ -12,6 +12,7 @@ use puppetcraft_rig::{
 };
 
 use crate::theme;
+use crate::transport_bar;
 use crate::workspace::{PanelId, WorkspaceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,12 +41,10 @@ pub struct PanelState {
     pub selected_project_row: usize,
     pub controls_sub_tab: ControlsSubTab,
     pub active_rig_tool: RigTool,
-    pub playing: bool,
     pub recording: bool,
     pub record_start_frame: u64,
     pub recorded_face_keys: Vec<(u64, FacePose)>,
     pub selected_take_id: Option<String>,
-    pub playhead_frame: f32,
     pub stretchiness: f32,
     pub bend_strength: f32,
     pub smooth_transition: f32,
@@ -77,12 +76,10 @@ impl Default for PanelState {
             selected_project_row: 2,
             controls_sub_tab: ControlsSubTab::Perform,
             active_rig_tool: RigTool::Select,
-            playing: false,
             recording: false,
             record_start_frame: 0,
             recorded_face_keys: Vec::new(),
             selected_take_id: None,
-            playhead_frame: 24.0,
             stretchiness: 10.0,
             bend_strength: 90.0,
             smooth_transition: 100.0,
@@ -153,6 +150,13 @@ impl TabViewer for StudioTabViewer<'_> {
 }
 
 impl StudioTabViewer<'_> {
+    /// Runs an engine command; a failure goes to the status bar.
+    fn run_command(&mut self, command: &str, args: &serde_json::Value) {
+        if let Err(err) = self.session.execute(command, args) {
+            self.state.status_message = Some(err.to_string());
+        }
+    }
+
     fn active_scene_name(&self) -> String {
         self.session.document.scenes.get(self.session.document.active_scene).map_or_else(|| "Stage 1".to_owned(), |s| s.name.clone())
     }
@@ -550,61 +554,23 @@ impl StudioTabViewer<'_> {
     }
 
     fn draw_scene_panel(&mut self, ui: &mut egui::Ui) {
-        egui::TopBottomPanel::bottom("scene_transport").exact_height(38.0).show_inside(ui, |ui| {
-            egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let frame = self.state.playhead_frame as u32;
-                    let secs = frame / 24;
-                    let rem = frame % 24;
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(format!("00:{secs:02}:{rem:02}")).color(theme::TEXT_PRIMARY).monospace().size(12.5));
-                        ui.label(egui::RichText::new("24 fps").color(theme::TEXT_MUTED).size(10.0));
-                    });
-
-                    ui.add_space(24.0);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if ui.small_button("⏮").on_hover_text("Jump to Start").clicked() {
-                            self.state.playhead_frame = 0.0;
-                        }
-                        if ui.small_button("◀").on_hover_text("Step Back").clicked() {
-                            self.state.playhead_frame = (self.state.playhead_frame - 1.0).max(0.0);
-                        }
-                        if ui.small_button("⏹").on_hover_text("Stop").clicked() {
-                            self.state.playing = false;
-                            if self.state.recording {
-                                self.finish_recording_take();
-                            }
-                        }
-                        let play_icon = if self.state.playing { "⏸" } else { "▶" };
-                        if ui.small_button(play_icon).on_hover_text("Play / Pause").clicked() {
-                            self.state.playing = !self.state.playing;
-                        }
-                        if ui.small_button("▶|").on_hover_text("Step Forward").clicked() {
-                            self.state.playhead_frame += 1.0;
-                        }
-                        let rec_color = if self.state.recording { Color32::WHITE } else { theme::RECORD_RED };
-                        let rec_fill = if self.state.recording { theme::RECORD_RED } else { theme::BG_SUBHEADER };
-                        if ui.add(egui::Button::new(egui::RichText::new("●").color(rec_color)).fill(rec_fill)).on_hover_text("Record").clicked() {
-                            if self.state.recording {
-                                self.finish_recording_take();
-                                self.state.playing = false;
-                            } else {
-                                self.state.recording = true;
-                                self.state.playing = true;
-                                self.state.record_start_frame = self.state.playhead_frame as u64;
-                                self.state.recorded_face_keys.clear();
-                                self.state.status_message = Some(format!("Recording take from frame {}...", self.state.record_start_frame));
-                            }
-                        }
-                        ui.label(egui::RichText::new("1.0x").color(theme::TEXT_MUTED).size(11.0));
-                    });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new("(70%) ▾").color(theme::ACCENT_BLUE_TEXT).size(11.5));
-                        ui.label(egui::RichText::new("↺  ▦  📷  ◈").color(theme::TEXT_MUTED).size(12.0));
-                    });
-                });
-            });
+        egui::TopBottomPanel::bottom("scene_transport").exact_height(theme::TRANSPORT_BAR_HEIGHT).show_inside(ui, |ui| {
+            let events = transport_bar::draw(ui, self.session, self.state.recording, &mut self.state.status_message);
+            if events.stop_clicked && self.state.recording {
+                self.finish_recording_take();
+            }
+            if events.record_clicked {
+                if self.state.recording {
+                    self.finish_recording_take();
+                    self.run_command("transport.stop", &serde_json::json!({}));
+                } else {
+                    self.state.recording = true;
+                    self.run_command("transport.play", &serde_json::json!({}));
+                    self.state.record_start_frame = self.session.transport().frame();
+                    self.state.recorded_face_keys.clear();
+                    self.state.status_message = Some(format!("Recording take from frame {}...", self.state.record_start_frame));
+                }
+            }
         });
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
@@ -643,8 +609,11 @@ impl StudioTabViewer<'_> {
             );
             painter.rect_filled(pond, CornerRadius::same(18), Color32::from_rgb(0x5B, 0x82, 0xA4));
 
-            let evaluated = self.session.document.evaluate(self.state.playhead_frame as u64, *self.pose, *self.viseme);
-            let time_sec = self.state.playhead_frame / 24.0;
+            // Re-evaluated every frame the panel draws, so any playhead change shows at once.
+            let playhead = self.session.transport().frame();
+            let evaluated = self.session.document.evaluate(playhead, *self.pose, *self.viseme);
+            let fps = self.session.document.scenes.get(self.session.document.active_scene).map_or(24.0, |s| s.fps).max(1.0);
+            let time_sec = playhead as f32 / fps;
             let stretch = (self.state.stretchiness / 100.0).clamp(0.0, 1.0);
             let active_puppet = self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()).cloned();
             if let Some(ref p) = active_puppet {
@@ -682,7 +651,7 @@ impl StudioTabViewer<'_> {
     fn finish_recording_take(&mut self) {
         self.state.recording = false;
         let start = self.state.record_start_frame;
-        let end = (self.state.playhead_frame as u64).max(start + 1);
+        let end = self.session.transport().frame().max(start + 1);
         let keys = std::mem::take(&mut self.state.recorded_face_keys);
         if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
             let take_num = scene.timeline.takes.len() + 1;
@@ -765,7 +734,7 @@ impl StudioTabViewer<'_> {
         }
         if split_requested {
             if let Some(sel_id) = self.state.selected_take_id.clone() {
-                let frame = self.state.playhead_frame as u64;
+                let frame = self.session.transport().frame();
                 if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
                     if let Some(pos) = scene.timeline.takes.iter().position(|t| t.id == sel_id) {
                         let second_id = format!("{sel_id}-b-{}", scene.timeline.takes.len() + 1);
@@ -843,10 +812,10 @@ impl StudioTabViewer<'_> {
             if response.clicked() || response.dragged() {
                 if let Some(pointer) = response.interact_pointer_pos() {
                     let frac = ((pointer.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-                    self.state.playhead_frame = frac * total_frames;
+                    self.run_command("transport.set_frame", &serde_json::json!({ "frame": frac * total_frames }));
                 }
             }
-            let playhead_x = rect.min.x + (self.state.playhead_frame / total_frames).clamp(0.0, 1.0) * rect.width();
+            let playhead_x = rect.min.x + (self.session.transport().frame() as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
             painter.line_segment([Pos2::new(playhead_x, rect.min.y), Pos2::new(playhead_x, rect.max.y)], Stroke::new(1.5_f32, theme::ACCENT_BLUE));
             painter.rect_filled(
                 Rect::from_center_size(Pos2::new(playhead_x, rect.min.y + 6.0), Vec2::new(10.0, 10.0)),

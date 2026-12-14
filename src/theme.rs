@@ -25,6 +25,14 @@ pub const TAKE_SLATE: Color32 = Color32::from_rgb(0x6D, 0x7A, 0x85);
 pub const TAKE_OLIVE: Color32 = Color32::from_rgb(0x5E, 0x7D, 0x4E);
 pub const TAKE_TEAL: Color32 = Color32::from_rgb(0x2E, 0x7A, 0x7B);
 
+/// Transport bar under the stage.
+pub const TRANSPORT_BAR_HEIGHT: f32 = 48.0;
+pub const FONT_SIZE_TIMECODE: f32 = 18.0;
+pub const FONT_SIZE_TRANSPORT_DETAIL: f32 = 10.5;
+pub const TRANSPORT_BUTTON_SIZE: f32 = 26.0;
+/// Fill of the transport button that shows the current state (Play while playing, Stop while stopped).
+pub const TRANSPORT_ACTIVE_FILL: Color32 = ACCENT_BLUE;
+
 pub fn apply_studio_theme(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
     visuals.dark_mode = true;

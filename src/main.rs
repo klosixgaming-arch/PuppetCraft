@@ -2,7 +2,9 @@ mod app;
 mod home;
 mod menu;
 mod panels;
+mod shortcuts;
 mod theme;
+mod transport_bar;
 mod workspace;
 
 #[cfg(test)]
