@@ -5,13 +5,16 @@ use egui_dock::TabViewer;
 use puppetcraft_capture::FacePose;
 use puppetcraft_doc::{MarkerKind, Take, TakePayload, TrackKind};
 use puppetcraft_engine::Session;
+use puppetcraft_engine::selection::Selection;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::{
     BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, WalkParams, sample_walk_cycle, solve_two_bone_ik,
 };
 
+use crate::selection_properties;
 use crate::theme;
+use crate::timeline_view::{self, TimeAxis, text as timeline_text, visible_frames};
 use crate::transport_bar;
 use crate::workspace::{PanelId, WorkspaceKind};
 
@@ -44,7 +47,6 @@ pub struct PanelState {
     pub recording: bool,
     pub record_start_frame: u64,
     pub recorded_face_keys: Vec<(u64, FacePose)>,
-    pub selected_take_id: Option<String>,
     pub stretchiness: f32,
     pub bend_strength: f32,
     pub smooth_transition: f32,
@@ -79,7 +81,6 @@ impl Default for PanelState {
             recording: false,
             record_start_frame: 0,
             recorded_face_keys: Vec::new(),
-            selected_take_id: None,
             stretchiness: 10.0,
             bend_strength: 90.0,
             smooth_transition: 100.0,
@@ -668,20 +669,26 @@ impl StudioTabViewer<'_> {
                 locked: false,
                 payload: TakePayload::Face(keys),
             });
-            self.state.selected_take_id = Some(take_id);
+            self.run_command("selection.select_take", &serde_json::json!({ "take": take_id }));
             self.state.status_message = Some(format!("Recorded take (frames {start}..{end})."));
         }
     }
 
     fn draw_timeline_panel(&mut self, ui: &mut egui::Ui) {
-        let timeline = self.session.document.scenes.get(self.session.document.active_scene).map(|s| s.timeline.clone());
-        let Some(timeline) = timeline else {
+        let scene = self.session.document.scenes.get(self.session.document.active_scene).cloned();
+        let Some(scene) = scene else {
             ui.centered_and_justified(|ui| {
                 ui.label(egui::RichText::new("No active scene.").color(theme::TEXT_MUTED));
             });
             return;
         };
-        let total_frames = timeline.duration_frames.max(1) as f32;
+        let timeline = &scene.timeline;
+        let selection = self.session.selection().clone();
+        let selected_take = match &selection {
+            Selection::Take(id) => Some(id.clone()),
+            _ => None,
+        };
+        let mut commands: Vec<(&'static str, serde_json::Value)> = Vec::new();
         let mut toggle_mute_idx: Option<usize> = None;
         let mut split_requested = false;
 
@@ -689,15 +696,20 @@ impl StudioTabViewer<'_> {
             egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(6)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.state.timeline_search).hint_text("Search tracks...").desired_width(145.0));
-                    if ui
-                        .add_enabled(self.state.selected_take_id.is_some(), egui::Button::new("Split"))
-                        .on_hover_text("Split selected take at playhead")
-                        .clicked()
+                    if ui.add_enabled(selected_take.is_some(), egui::Button::new("Split")).on_hover_text("Split selected take at playhead").clicked()
                     {
                         split_requested = true;
                     }
                 });
                 ui.add_space(6.0);
+                for puppet in &scene.puppets {
+                    let selected = selection == Selection::Puppet(puppet.id.clone());
+                    let row = ui.selectable_label(selected, egui::RichText::new(format!("♟  {}", puppet.name)).color(theme::TEXT_PRIMARY).size(11.0));
+                    if row.clicked() {
+                        commands.push(("selection.select_puppet", serde_json::json!({ "puppet": puppet.id })));
+                    }
+                    ui.add_space(2.0);
+                }
                 for (idx, take) in timeline.takes.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let icon = if take.track == TrackKind::Audio { "🔊" } else { "👁" };
@@ -705,16 +717,10 @@ impl StudioTabViewer<'_> {
                         if ui.small_button(egui::RichText::new(icon).color(color).size(11.0)).on_hover_text("Mute / Unmute Take").clicked() {
                             toggle_mute_idx = Some(idx);
                         }
-                        let is_selected = self.state.selected_take_id.as_deref() == Some(take.id.as_str());
-                        let name_color = if is_selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY };
-                        if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new(track_label(take.track)).color(name_color).size(11.0))
-                                    .sense(egui::Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            self.state.selected_take_id = Some(take.id.clone());
+                        let is_selected = selected_take.as_deref() == Some(take.id.as_str());
+                        let label = egui::RichText::new(track_label(take.track)).color(theme::TEXT_PRIMARY).size(11.0);
+                        if ui.selectable_label(is_selected, label).clicked() {
+                            commands.push(("selection.select_take", serde_json::json!({ "take": take.id })));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(egui::RichText::new(&take.name).color(theme::TEXT_MUTED).size(10.0));
@@ -733,7 +739,7 @@ impl StudioTabViewer<'_> {
             }
         }
         if split_requested {
-            if let Some(sel_id) = self.state.selected_take_id.clone() {
+            if let Some(sel_id) = selected_take.clone() {
                 let frame = self.session.transport().frame();
                 if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
                     if let Some(pos) = scene.timeline.takes.iter().position(|t| t.id == sel_id) {
@@ -752,77 +758,185 @@ impl StudioTabViewer<'_> {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
-            let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+            let _ = ui.allocate_rect(rect, egui::Sense::hover());
             let painter = ui.painter_at(rect);
+            let duration = timeline.duration_frames;
+            let axis = TimeAxis::fit(rect.min.x + theme::TIMELINE_UNIT_GUTTER, rect.width() - theme::TIMELINE_UNIT_GUTTER, visible_frames(duration));
+            let scene_end_x = axis.x_of(duration as f64);
 
-            // Time ruler
-            let ruler_h = 24.0;
-            let ruler_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + ruler_h));
-            painter.rect_filled(ruler_rect, CornerRadius::ZERO, theme::BG_HEADER);
-            for tick in 0..=12 {
-                let frac = tick as f32 / 12.0;
-                let x = rect.min.x + frac * rect.width();
-                painter.line_segment(
-                    [Pos2::new(x, ruler_rect.min.y + 14.0), Pos2::new(x, ruler_rect.max.y)],
-                    Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-                );
-                let tick_secs = ((frac * total_frames) / 24.0) as u32;
+            // Work-area strip, then the frame ruler, then the minutes:seconds ruler.
+            let work_strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), theme::TIMELINE_WORK_AREA_HEIGHT));
+            let frame_ruler = Rect::from_min_size(work_strip.left_bottom(), Vec2::new(rect.width(), theme::TIMELINE_RULER_HEIGHT));
+            let time_ruler = Rect::from_min_size(frame_ruler.left_bottom(), Vec2::new(rect.width(), theme::TIMELINE_RULER_HEIGHT));
+            let rulers = work_strip.union(time_ruler);
+            let lanes = Rect::from_min_max(Pos2::new(rect.min.x, rulers.max.y), rect.max);
+
+            painter.rect_filled(rulers, CornerRadius::ZERO, theme::BG_HEADER);
+            // Past the scene's end: darker lanes and rulers, and a line at the end.
+            let past_end = |area: Rect| Rect::from_min_max(Pos2::new(scene_end_x.max(area.min.x), area.min.y), area.max);
+            painter.rect_filled(past_end(rulers), CornerRadius::ZERO, theme::BG_TIMELINE_PAST_END_RULER);
+            painter.rect_filled(past_end(lanes), CornerRadius::ZERO, theme::BG_TIMELINE_PAST_END);
+            painter.line_segment(
+                [Pos2::new(scene_end_x, rulers.min.y), Pos2::new(scene_end_x, rect.max.y)],
+                Stroke::new(1.0_f32, theme::TIMELINE_SCENE_END),
+            );
+
+            let label_font = egui::FontId::monospace(theme::FONT_SIZE_RULER);
+            let ruler_text = |frame: f64| if frame > duration as f64 { theme::TEXT_DISABLED } else { theme::TEXT_MUTED };
+            for (ruler, unit) in [(frame_ruler, timeline_text::FRAMES_UNIT), (time_ruler, timeline_text::TIME_UNIT)] {
+                painter.text(Pos2::new(ruler.min.x + 4.0, ruler.center().y), egui::Align2::LEFT_CENTER, unit, label_font.clone(), theme::TEXT_MUTED);
+            }
+            let tick = |ruler: Rect, x: f32| [Pos2::new(x, ruler.max.y - theme::TIMELINE_TICK_LENGTH), Pos2::new(x, ruler.max.y)];
+            let step = timeline_view::frame_step(&axis, theme::TIMELINE_MIN_LABEL_SPACING);
+            let mut frame = 0;
+            while axis.x_of(frame as f64) <= rect.max.x {
+                let x = axis.x_of(frame as f64);
+                painter.line_segment(tick(frame_ruler, x), Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
                 painter.text(
-                    Pos2::new(x + 3.0, ruler_rect.min.y + 6.0),
+                    Pos2::new(x + 3.0, frame_ruler.min.y + 2.0),
                     egui::Align2::LEFT_TOP,
-                    format!("0:{tick_secs:02}"),
-                    egui::FontId::monospace(9.5),
-                    theme::TEXT_MUTED,
+                    frame.to_string(),
+                    label_font.clone(),
+                    ruler_text(frame as f64),
                 );
+                frame += step;
             }
-
-            // Work area highlight
-            if timeline.work_area.enabled {
-                let wa_min = rect.min.x + (timeline.work_area.start_frame as f32 / total_frames) * rect.width();
-                let wa_max = rect.min.x + (timeline.work_area.end_frame as f32 / total_frames) * rect.width();
-                let wa_rect = Rect::from_min_max(Pos2::new(wa_min, ruler_rect.max.y - 4.0), Pos2::new(wa_max, ruler_rect.max.y));
-                painter.rect_filled(wa_rect, CornerRadius::ZERO, theme::ACCENT_BLUE);
-            }
-
-            // Markers
-            for marker in &timeline.markers {
-                let mx = rect.min.x + (marker.frame as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
-                let m_color = if marker.kind == MarkerKind::Stop { theme::RECORD_RED } else { Color32::from_rgb(0xE8, 0xB8, 0x38) };
-                painter.circle_filled(Pos2::new(mx, ruler_rect.max.y - 5.0), 4.0, m_color);
-            }
-
-            // Real take bars from Scene.timeline
-            let row_h = 20.0;
-            for (idx, take) in timeline.takes.iter().enumerate() {
-                let y = ruler_rect.max.y + 6.0 + idx as f32 * (row_h + 3.0);
-                let x0 = rect.min.x + (take.start_frame as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
-                let x1 = rect.min.x + (take.end_frame as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
-                let bar = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1.max(x0 + 8.0), y + row_h - 2.0));
-                painter.rect_filled(bar, CornerRadius::same(2), track_color(take.track));
+            let seconds_step = timeline_view::second_step(&axis, scene.fps, theme::TIMELINE_MIN_LABEL_SPACING);
+            let mut seconds = 0;
+            while scene.fps > 0.0 && axis.x_of_seconds(seconds, scene.fps) <= rect.max.x {
+                let x = axis.x_of_seconds(seconds, scene.fps);
+                painter.line_segment(tick(time_ruler, x), Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
+                let label = timeline_view::minutes_seconds(seconds);
                 painter.text(
-                    Pos2::new(bar.min.x + 5.0, bar.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    &take.name,
-                    egui::FontId::proportional(10.0),
-                    Color32::WHITE,
+                    Pos2::new(x + 3.0, time_ruler.min.y + 2.0),
+                    egui::Align2::LEFT_TOP,
+                    label,
+                    label_font.clone(),
+                    ruler_text(seconds as f64 * f64::from(scene.fps)),
                 );
+                seconds += seconds_step;
             }
 
-            // Interactive playhead scrubbing
-            if response.clicked() || response.dragged() {
-                if let Some(pointer) = response.interact_pointer_pos() {
-                    let frac = ((pointer.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-                    self.run_command("transport.set_frame", &serde_json::json!({ "frame": frac * total_frames }));
+            if timeline.work_area.enabled {
+                let start = axis.x_of(timeline.work_area.start_frame as f64);
+                let end = axis.x_of(timeline.work_area.end_frame as f64);
+                painter.rect_filled(Rect::from_x_y_ranges(start..=end, work_strip.y_range()), CornerRadius::ZERO, theme::BORDER_PILL);
+            }
+            for marker in &timeline.markers {
+                let mx = axis.x_of(marker.frame as f64);
+                let m_color = if marker.kind == MarkerKind::Stop { theme::RECORD_RED } else { Color32::from_rgb(0xE8, 0xB8, 0x38) };
+                painter.circle_filled(Pos2::new(mx, frame_ruler.max.y - 5.0), 4.0, m_color);
+            }
+
+            // Rulers: click or drag sets the playhead to a whole frame; arrow keys step it.
+            let ruler_response = ui.interact(rulers, ui.id().with("timeline_rulers"), egui::Sense::click_and_drag());
+            let playhead = self.session.transport().frame();
+            ruler_response.widget_info(|| egui::WidgetInfo::slider(true, playhead as f64, timeline_text::PLAYHEAD));
+            if ruler_response.clicked() || ruler_response.dragged() {
+                if let Some(pointer) = ruler_response.interact_pointer_pos() {
+                    commands.push(("transport.set_frame", serde_json::json!({ "frame": axis.frame_at(pointer.x) })));
                 }
             }
-            let playhead_x = rect.min.x + (self.session.transport().frame() as f32 / total_frames).clamp(0.0, 1.0) * rect.width();
-            painter.line_segment([Pos2::new(playhead_x, rect.min.y), Pos2::new(playhead_x, rect.max.y)], Stroke::new(1.5_f32, theme::ACCENT_BLUE));
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(playhead_x, rect.min.y + 6.0), Vec2::new(10.0, 10.0)),
-                CornerRadius::same(2),
-                theme::ACCENT_BLUE,
+            if ruler_response.has_focus() {
+                ui.memory_mut(|m| m.set_focus_lock_filter(ruler_response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+                if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                    commands.push(("transport.previous_frame", serde_json::json!({})));
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                    commands.push(("transport.next_frame", serde_json::json!({})));
+                }
+                painter.rect_stroke(rulers, CornerRadius::ZERO, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+            }
+
+            // Lanes: puppet presence rows, then one row per take.
+            let row_step = theme::TIMELINE_ROW_HEIGHT + theme::TIMELINE_ROW_GAP;
+            let row_rect = |index: usize, x0: f32, x1: f32| {
+                let y = lanes.min.y + theme::TIMELINE_ROW_GAP + index as f32 * row_step;
+                Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1.max(x0 + theme::TIMELINE_MIN_TAKE_WIDTH), y + theme::TIMELINE_ROW_HEIGHT))
+            };
+            let mut any_bar_hovered = false;
+            let bars = scene
+                .puppets
+                .iter()
+                .map(|p| (Selection::Puppet(p.id.clone()), p.name.clone(), 0, duration, theme::TIMELINE_PUPPET_BAR, timeline_text::PUPPET_KIND))
+                .chain(timeline.takes.iter().map(|t| {
+                    (Selection::Take(t.id.clone()), t.name.clone(), t.start_frame, t.end_frame, track_color(t.track), track_label(t.track))
+                }));
+            for (index, (target, name, start, end, fill, kind)) in bars.enumerate() {
+                let bar = row_rect(index, axis.x_of(start as f64), axis.x_of(end as f64));
+                let selected = selection == target;
+                let response = ui.interact(bar, ui.id().with(("timeline_bar", &target)), egui::Sense::click());
+                any_bar_hovered |= response.hovered();
+                let accessible_name = timeline_text::bar_name(kind, &name);
+                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &accessible_name));
+                let fill = if selected { theme::TAKE_SELECTED } else { fill };
+                painter.rect_filled(bar, CornerRadius::same(theme::TIMELINE_TAKE_RADIUS), fill);
+                if selected {
+                    // Selection shows as an outline and an always-visible label, not only a colour.
+                    painter.rect_stroke(
+                        bar,
+                        CornerRadius::same(theme::TIMELINE_TAKE_RADIUS),
+                        Stroke::new(theme::TIMELINE_SELECTED_OUTLINE, theme::TEXT_PRIMARY),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if response.has_focus() {
+                    painter.rect_stroke(
+                        bar.expand(3.0),
+                        CornerRadius::same(theme::TIMELINE_TAKE_RADIUS),
+                        ui.visuals().selection.stroke,
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                // The selected bar always shows its label; others only when it fits.
+                let text_color = if selected { theme::TAKE_SELECTED_TEXT } else { theme::TAKE_LABEL_TEXT };
+                let galley = painter.layout_no_wrap(name.clone(), egui::FontId::proportional(theme::FONT_SIZE_TAKE_LABEL), text_color);
+                if selected || galley.size().x + theme::TIMELINE_LABEL_PADDING * 2.0 <= bar.width() {
+                    let pos = Pos2::new(bar.min.x + theme::TIMELINE_LABEL_PADDING, bar.center().y - galley.size().y / 2.0);
+                    painter.with_clip_rect(bar.intersect(rect)).galley(pos, galley, text_color);
+                }
+                if response.clicked() {
+                    commands.push(match &target {
+                        Selection::Puppet(id) => ("selection.select_puppet", serde_json::json!({ "puppet": id })),
+                        Selection::Take(id) => ("selection.select_take", serde_json::json!({ "take": id })),
+                        Selection::None => ("selection.clear", serde_json::json!({})),
+                    });
+                }
+                if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    commands.push(("selection.clear", serde_json::json!({})));
+                }
+            }
+            // A click on empty lane space selects nothing.
+            if !any_bar_hovered && ui.rect_contains_pointer(lanes) && ui.input(|i| i.pointer.primary_clicked()) {
+                commands.push(("selection.clear", serde_json::json!({})));
+            }
+
+            // Playhead: a line over rulers and lanes, with a pentagon head on the rulers.
+            let playhead_x = axis.x_of(playhead as f64);
+            painter.line_segment(
+                [Pos2::new(playhead_x, frame_ruler.min.y), Pos2::new(playhead_x, rect.max.y)],
+                Stroke::new(1.5_f32, theme::ACCENT_BLUE),
             );
+            let half = theme::TIMELINE_PLAYHEAD_HEAD / 2.0;
+            let top = frame_ruler.min.y;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(playhead_x - half, top),
+                    Pos2::new(playhead_x + half, top),
+                    Pos2::new(playhead_x + half, top + half * 1.2),
+                    Pos2::new(playhead_x, top + half * 2.0),
+                    Pos2::new(playhead_x - half, top + half * 1.2),
+                ],
+                theme::ACCENT_BLUE,
+                Stroke::NONE,
+            ));
         });
+
+        for (command, args) in commands {
+            if let Err(err) = self.session.execute(command, &args) {
+                self.state.status_message = Some(err.to_string());
+            }
+        }
     }
 
     fn draw_camera_mic_panel(&mut self, ui: &mut egui::Ui) {
@@ -895,6 +1009,16 @@ impl StudioTabViewer<'_> {
     }
 
     fn draw_properties_panel(&mut self, ui: &mut egui::Ui) {
+        // Record and Stream follow the selection: nothing selected shows the scene;
+        // a puppet, or a take (which belongs to the scene's puppet), shows the puppet view below.
+        if self.workspace != WorkspaceKind::Rig && *self.session.selection() == Selection::None {
+            if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
+                egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| selection_properties::draw_scene(ui, scene));
+                });
+                return;
+            }
+        }
         let puppet_name = self.active_puppet_name();
         egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
             // Puppet banner header (matches purple-tinted bar in Record/Stream)

@@ -2,8 +2,10 @@ mod app;
 mod home;
 mod menu;
 mod panels;
+mod selection_properties;
 mod shortcuts;
 mod theme;
+mod timeline_view;
 mod transport_bar;
 mod workspace;
 

@@ -33,6 +33,35 @@ pub const TRANSPORT_BUTTON_SIZE: f32 = 26.0;
 /// Fill of the transport button that shows the current state (Play while playing, Stop while stopped).
 pub const TRANSPORT_ACTIVE_FILL: Color32 = ACCENT_BLUE;
 
+/// Timeline: rulers, lanes, takes and playhead.
+pub const TIMELINE_UNIT_GUTTER: f32 = 44.0;
+pub const TIMELINE_WORK_AREA_HEIGHT: f32 = 4.0;
+pub const TIMELINE_RULER_HEIGHT: f32 = 16.0;
+pub const TIMELINE_TICK_LENGTH: f32 = 5.0;
+pub const TIMELINE_MIN_LABEL_SPACING: f32 = 48.0;
+pub const TIMELINE_ROW_HEIGHT: f32 = 20.0;
+pub const TIMELINE_ROW_GAP: f32 = 3.0;
+pub const TIMELINE_MIN_TAKE_WIDTH: f32 = 8.0;
+pub const TIMELINE_TAKE_RADIUS: u8 = 3;
+pub const TIMELINE_SELECTED_OUTLINE: f32 = 2.0;
+pub const TIMELINE_LABEL_PADDING: f32 = 5.0;
+pub const TIMELINE_PLAYHEAD_HEAD: f32 = 10.0;
+pub const FONT_SIZE_RULER: f32 = 9.5;
+pub const FONT_SIZE_TAKE_LABEL: f32 = 10.0;
+/// Lanes past the scene's end are darker than the lanes inside it (`BG_APP`).
+pub const BG_TIMELINE_PAST_END: Color32 = Color32::from_rgb(0x0C, 0x0C, 0x0C);
+/// Rulers past the scene's end are darker than the rulers inside it (`BG_HEADER`).
+pub const BG_TIMELINE_PAST_END_RULER: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+pub const TIMELINE_SCENE_END: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
+pub const TIMELINE_PUPPET_BAR: Color32 = Color32::from_rgb(0x52, 0x5C, 0x88);
+pub const TAKE_SELECTED: Color32 = Color32::from_rgb(0x3D, 0xA5, 0xFF);
+/// Dark text on the bright selected take (about 6.9:1).
+pub const TAKE_SELECTED_TEXT: Color32 = BG_APP;
+pub const TAKE_LABEL_TEXT: Color32 = Color32::WHITE;
+/// Properties: context header and read-only rows.
+pub const FONT_SIZE_PROPERTIES_HEADER: f32 = 12.0;
+pub const FONT_SIZE_PROPERTY: f32 = 11.0;
+
 pub fn apply_studio_theme(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
     visuals.dark_mode = true;
