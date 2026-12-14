@@ -2,6 +2,7 @@ pub mod deform;
 pub mod ik;
 pub mod import;
 pub mod physics;
+pub mod pick;
 pub mod triggers;
 pub mod walk;
 
