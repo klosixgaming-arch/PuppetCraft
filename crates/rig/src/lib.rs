@@ -1,3 +1,4 @@
+pub mod behavior;
 pub mod deform;
 pub mod ik;
 pub mod import;
@@ -175,6 +176,8 @@ pub struct Puppet {
     #[serde(default)]
     pub swap_sets: Vec<SwapSet>,
     pub root: PuppetLayer,
+    #[serde(default)]
+    pub behaviors: Vec<behavior::Behavior>,
 }
 
 impl Puppet {
@@ -234,6 +237,7 @@ impl Puppet {
             mesh_options: MeshOptions::default(),
             swap_sets: vec![default_swap_set],
             root,
+            behaviors: behavior::default_behaviors(),
         }
     }
 }
