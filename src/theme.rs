@@ -25,6 +25,11 @@ pub const TAKE_SLATE: Color32 = Color32::from_rgb(0x6D, 0x7A, 0x85);
 pub const TAKE_OLIVE: Color32 = Color32::from_rgb(0x5E, 0x7D, 0x4E);
 pub const TAKE_TEAL: Color32 = Color32::from_rgb(0x2E, 0x7A, 0x7B);
 
+/// Rig layer tree: indent per depth, also the width of a row's empty chevron cell.
+pub const LAYER_TREE_INDENT: f32 = 14.0;
+/// Editable numbers are drawn in this colour.
+pub const EDITABLE_NUMBER: Color32 = ACCENT_BLUE_TEXT;
+
 /// Transport bar under the stage.
 pub const TRANSPORT_BAR_HEIGHT: f32 = 48.0;
 pub const FONT_SIZE_TIMECODE: f32 = 18.0;

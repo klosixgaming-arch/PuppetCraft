@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, Margin, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2, WidgetText};
 use egui_dock::TabViewer;
@@ -8,11 +8,14 @@ use puppetcraft_engine::Session;
 use puppetcraft_engine::selection::Selection;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
+use puppetcraft_rig::pick;
 use puppetcraft_rig::{
     BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, WalkParams, sample_walk_cycle, solve_two_bone_ik,
 };
 
+use crate::rig_canvas::{self, CanvasView, RigTool};
 use crate::selection_properties;
+use crate::shortcuts::{self, Action};
 use crate::theme;
 use crate::timeline_view::{self, TimeAxis, text as timeline_text, visible_frames};
 use crate::transport_bar;
@@ -22,17 +25,6 @@ use crate::workspace::{PanelId, WorkspaceKind};
 pub enum ControlsSubTab {
     Perform,
     Layout,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RigTool {
-    Select,
-    Hand,
-    Zoom,
-    Pin,
-    Handle,
-    Stick,
-    Dangle,
 }
 
 pub struct PanelState {
@@ -61,7 +53,14 @@ pub struct PanelState {
     pub walk_x: f32,
     pub walk_dir: f32,
     pub walk_time: f32,
-    pub selected_layer_id: Option<String>,
+    /// Rig canvas zoom and pan; `None` fits the artwork to the panel.
+    pub rig_view: Option<CanvasView>,
+    /// Groups collapsed in the rig layer tree.
+    pub rig_collapsed: BTreeSet<String>,
+    /// Scroll the layer tree to the selected row on the next draw (set by a canvas pick).
+    pub rig_reveal_selection: bool,
+    /// Size of the rig canvas panel last frame, so the zoom menu can keep the view centre.
+    pub rig_canvas_size: GeomVec2,
     pub layer_textures: HashMap<String, TextureHandle>,
     pub track_behaviors: Vec<(&'static str, bool, bool)>,
     pub status_message: Option<String>,
@@ -95,7 +94,10 @@ impl Default for PanelState {
             walk_x: 0.0,
             walk_dir: 0.0,
             walk_time: 0.0,
-            selected_layer_id: None,
+            rig_view: None,
+            rig_collapsed: BTreeSet::new(),
+            rig_reveal_selection: false,
+            rig_canvas_size: GeomVec2::new(1.0, 1.0),
             layer_textures: HashMap::new(),
             track_behaviors: vec![
                 ("Dragger", true, true),
@@ -414,6 +416,11 @@ impl StudioTabViewer<'_> {
 
     fn draw_puppet_panel(&mut self, ui: &mut egui::Ui) {
         let puppet = self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()).cloned();
+        let selected_layer = match self.session.selection() {
+            Selection::Layer(id) => Some(id.clone()),
+            _ => None,
+        };
+        let mut commands: Vec<(&'static str, serde_json::Value)> = Vec::new();
 
         egui::SidePanel::left("puppet_layer_tree").resizable(true).default_width(230.0).show_inside(ui, |ui| {
             egui::Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(6)).show(ui, |ui| {
@@ -423,10 +430,27 @@ impl StudioTabViewer<'_> {
                     if let Some(p) = scene.puppets.first_mut() {
                         ui.label(egui::RichText::new(format!("♟  {}", p.name)).color(theme::TEXT_PRIMARY).size(12.0).strong());
                         ui.separator();
+                        let ancestors = selected_layer.as_deref().and_then(|id| pick::ancestors(&p.root, id)).unwrap_or_default();
+                        if self.state.rig_reveal_selection {
+                            // A canvas pick opens every group on the way to the selection.
+                            for id in &ancestors {
+                                self.state.rig_collapsed.remove(id);
+                            }
+                        }
+                        let mut tree = LayerTree {
+                            selected: selected_layer.as_deref(),
+                            ancestors: &ancestors,
+                            collapsed: &mut self.state.rig_collapsed,
+                            reveal: std::mem::take(&mut self.state.rig_reveal_selection),
+                            clicked: None,
+                        };
                         egui::ScrollArea::vertical().max_height(ui.available_height() - 88.0).show(ui, |ui| {
-                            draw_layer_tree(ui, &mut p.root, 0, &mut self.state.selected_layer_id);
+                            tree.draw(ui, &mut p.root, 0);
                         });
-                        if let Some(sel_id) = self.state.selected_layer_id.clone() {
+                        if let Some(id) = tree.clicked {
+                            commands.push(("selection.select_layer", serde_json::json!({ "layer": id })));
+                        }
+                        if let Some(sel_id) = selected_layer.clone() {
                             if let Some(layer) = find_layer_mut(&mut p.root, &sel_id) {
                                 ui.separator();
                                 ui.label(egui::RichText::new(format!("Tags: {}", layer.name)).color(theme::TEXT_MUTED).size(10.5));
@@ -457,23 +481,19 @@ impl StudioTabViewer<'_> {
             });
         });
 
+        let canvas_size = puppet.as_ref().and_then(|p| p.canvas_size).unwrap_or(GeomVec2::new(DEFAULT_CANVAS, DEFAULT_CANVAS));
+
         egui::TopBottomPanel::bottom("rig_toolbar").exact_height(30.0).show_inside(ui, |ui| {
             egui::Frame::NONE.fill(theme::BG_HEADER).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("▲  ○  ◉").color(theme::TEXT_MUTED).size(12.0));
                     ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                         ui.horizontal(|ui| {
-                            for (tool, icon, tip) in [
-                                (RigTool::Select, "➤", "Select Tool"),
-                                (RigTool::Hand, "✋", "Hand Tool"),
-                                (RigTool::Zoom, "🔍", "Zoom Tool"),
-                                (RigTool::Pin, "📍", "Pin Tool"),
-                                (RigTool::Handle, "◎", "Handle Tool"),
-                                (RigTool::Stick, "╱", "Stick Tool"),
-                                (RigTool::Dangle, "〰", "Dangle Tool"),
-                            ] {
+                            for tool in RigTool::ALL {
                                 let selected = self.state.active_rig_tool == tool;
-                                let text = egui::RichText::new(icon).color(if selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY });
+                                let text =
+                                    egui::RichText::new(tool.icon()).color(if selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY });
+                                let tip = shortcuts::with_shortcut(ui.ctx(), tool.label(), Action::RigTool(tool));
                                 if ui.selectable_label(selected, text).on_hover_text(tip).clicked() {
                                     self.state.active_rig_tool = tool;
                                 }
@@ -481,7 +501,32 @@ impl StudioTabViewer<'_> {
                         });
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new("50% ▾").color(theme::ACCENT_BLUE_TEXT).size(11.5));
+                        // Zoom menu: fit, or a level of the ladder; a level keeps the view centre.
+                        let current = self.state.rig_view.map(|view| view.scale);
+                        let shown = current.map_or_else(|| "Fit".to_owned(), |scale| format!("{:.1}%", scale * 100.0));
+                        let panel_center = self.state.rig_canvas_size.scale(0.5);
+                        let mut choice: Option<Option<f32>> = None;
+                        egui::ComboBox::from_id_salt("rig_zoom").selected_text(egui::RichText::new(shown).color(theme::EDITABLE_NUMBER)).show_ui(
+                            ui,
+                            |ui| {
+                                if ui.selectable_label(current.is_none(), "Fit").clicked() {
+                                    choice = Some(None);
+                                }
+                                for level in rig_canvas::ZOOM_LADDER {
+                                    if ui.selectable_label(current == Some(level), format!("{:.1}%", level * 100.0)).clicked() {
+                                        choice = Some(Some(level));
+                                    }
+                                }
+                            },
+                        );
+                        match choice {
+                            Some(None) => self.state.rig_view = None,
+                            Some(Some(level)) => {
+                                let view = self.state.rig_view.unwrap_or_else(|| CanvasView::fit(self.state.rig_canvas_size, canvas_size));
+                                self.state.rig_view = Some(view.zoom_about(GeomVec2::new(panel_center.x, panel_center.y), level));
+                            }
+                            None => {}
+                        }
                     });
                 });
             });
@@ -489,19 +534,41 @@ impl StudioTabViewer<'_> {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
-            let resp = ui.allocate_rect(rect, egui::Sense::click());
+            let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+            self.state.rig_canvas_size = GeomVec2::new(rect.width(), rect.height());
             let painter = ui.painter_at(rect);
-            let scale = rect.height().min(rect.width()) * 0.36;
-            draw_checkerboard(&painter, rect);
+            let view = self.state.rig_view.unwrap_or_else(|| CanvasView::fit(GeomVec2::new(rect.width(), rect.height()), canvas_size));
+            let to_screen = |p: GeomVec2| {
+                let s = view.to_screen(p);
+                Pos2::new(rect.min.x + s.x, rect.min.y + s.y)
+            };
+            let canvas_rect = Rect::from_min_max(to_screen(GeomVec2::ZERO), to_screen(canvas_size));
+            // The transparency checkerboard covers the artwork's canvas only; outside it is the panel colour.
+            draw_checkerboard(&painter, canvas_rect.intersect(rect));
+            // Pins and the drawn starter puppet use the canvas centre and a scale of its size.
+            let figure_center = canvas_rect.center();
+            let figure_scale = canvas_rect.height().min(canvas_rect.width()) * 0.36;
             if let Some(ref p) = puppet {
                 if has_any_pixels(&p.root) {
-                    draw_raster_puppet(ui.ctx(), &painter, rect, p, self.pose, &self.state.trigger_runtime, &mut self.state.layer_textures);
+                    draw_raster_puppet_at(
+                        &mut RasterContext {
+                            ctx: ui.ctx(),
+                            painter: &painter,
+                            origin: canvas_rect.min,
+                            scale: view.scale,
+                            swap_sets: &p.swap_sets,
+                            pose: self.pose,
+                            triggers: &self.state.trigger_runtime,
+                            textures: &mut self.state.layer_textures,
+                        },
+                        &p.root,
+                    );
                 } else {
                     draw_clean_room_puppet(
                         &painter,
                         &PuppetDrawParams {
-                            center: rect.center(),
-                            scale,
+                            center: figure_center,
+                            scale: figure_scale,
                             pose: self.pose,
                             viseme: *self.viseme,
                             dragger: None,
@@ -512,32 +579,71 @@ impl StudioTabViewer<'_> {
                         },
                     );
                 }
+                // A thin rectangle around the selected layer.
+                if let Some(bounds) = selected_layer.as_deref().and_then(|id| find_layer(&p.root, id)).and_then(pick::layer_bounds) {
+                    painter.rect_stroke(
+                        Rect::from_min_max(to_screen(bounds.min), to_screen(bounds.max)),
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0_f32, theme::ACCENT_BLUE),
+                        egui::StrokeKind::Outside,
+                    );
+                }
             }
 
-            if resp.clicked() {
-                if let Some(pos) = resp.interact_pointer_pos() {
-                    if matches!(self.state.active_rig_tool, RigTool::Pin | RigTool::Handle | RigTool::Dangle) {
-                        let norm = GeomVec2::new((pos.x - rect.center().x) / scale.max(1.0), (pos.y - rect.center().y) / scale.max(1.0));
+            let pointer_in_panel = |pos: Pos2| GeomVec2::new(pos.x - rect.min.x, pos.y - rect.min.y);
+            match self.state.active_rig_tool {
+                RigTool::Pan if resp.dragged() => {
+                    let delta = resp.drag_delta();
+                    let mut moved = view;
+                    moved.origin = GeomVec2::new(view.origin.x + delta.x, view.origin.y + delta.y);
+                    self.state.rig_view = Some(moved);
+                }
+                RigTool::Zoom if resp.clicked() => {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        self.state.rig_view = Some(view.zoom_about(pointer_in_panel(pos), rig_canvas::step_zoom(view.scale, true)));
+                    }
+                }
+                RigTool::Select if resp.clicked() => {
+                    if let (Some(pos), Some(p)) = (resp.interact_pointer_pos(), puppet.as_ref()) {
+                        let point = view.to_canvas(pointer_in_panel(pos));
+                        match pick::pick_layer(&p.root, point) {
+                            Some(id) => {
+                                commands.push(("selection.select_layer", serde_json::json!({ "layer": id })));
+                                self.state.rig_reveal_selection = true;
+                            }
+                            None if has_any_pixels(&p.root) => commands.push(("selection.clear", serde_json::json!({}))),
+                            None => self.state.status_message = Some("This puppet has no artwork to select from; use the layer list.".to_owned()),
+                        }
+                    }
+                }
+                RigTool::AddStick if resp.clicked() => {
+                    self.state.status_message = Some(format!("{} is not implemented yet.", RigTool::AddStick.label()));
+                }
+                tool @ (RigTool::AddPin | RigTool::AddHandle | RigTool::AddDragHandle | RigTool::AddDangle) if resp.clicked() => {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let norm =
+                            GeomVec2::new((pos.x - figure_center.x) / figure_scale.max(1.0), (pos.y - figure_center.y) / figure_scale.max(1.0));
                         if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
                             if let Some(p) = scene.puppets.first_mut() {
                                 let idx = p.root.pins.len() + 1;
-                                let (prefix, fixed, draggable) = match self.state.active_rig_tool {
-                                    RigTool::Pin => ("Pin", true, false),
-                                    RigTool::Handle => ("Handle", false, true),
-                                    RigTool::Dangle => ("Dangle", false, false),
-                                    _ => ("Pin", true, false),
+                                let (prefix, fixed, draggable) = match tool {
+                                    RigTool::AddPin => ("Pin", true, false),
+                                    RigTool::AddDragHandle => ("Drag Handle", false, true),
+                                    RigTool::AddDangle => ("Dangle", false, false),
+                                    _ => ("Handle", false, false),
                                 };
                                 p.root.pins.push(RigPin { name: format!("{prefix} {idx}"), position: norm, fixed, draggable, tags: Vec::new() });
                             }
                         }
                     }
                 }
+                _ => {}
             }
 
             if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
                 if let Some(p) = scene.puppets.first() {
                     for pin in &p.root.pins {
-                        let screen_pos = Pos2::new(rect.center().x + pin.position.x * scale, rect.center().y + pin.position.y * scale);
+                        let screen_pos = Pos2::new(figure_center.x + pin.position.x * figure_scale, figure_center.y + pin.position.y * figure_scale);
                         let pin_color = if pin.fixed { Color32::from_rgb(0xE8, 0xB8, 0x38) } else { theme::ACCENT_BLUE_TEXT };
                         painter.circle_filled(screen_pos, 5.5, pin_color);
                         painter.circle_stroke(screen_pos, 5.5, Stroke::new(1.5_f32, Color32::WHITE));
@@ -552,6 +658,10 @@ impl StudioTabViewer<'_> {
                 }
             }
         });
+
+        for (command, args) in commands {
+            self.run_command(command, &args);
+        }
     }
 
     fn draw_scene_panel(&mut self, ui: &mut egui::Ui) {
@@ -899,7 +1009,7 @@ impl StudioTabViewer<'_> {
                     commands.push(match &target {
                         Selection::Puppet(id) => ("selection.select_puppet", serde_json::json!({ "puppet": id })),
                         Selection::Take(id) => ("selection.select_take", serde_json::json!({ "take": id })),
-                        Selection::None => ("selection.clear", serde_json::json!({})),
+                        Selection::Layer(_) | Selection::None => ("selection.clear", serde_json::json!({})),
                     });
                 }
                 if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1142,27 +1252,76 @@ fn property_slider_row(ui: &mut egui::Ui, label: &str, value: &mut f32, range: s
     });
 }
 
-fn draw_layer_tree(ui: &mut egui::Ui, layer: &mut PuppetLayer, depth: usize, selected_id: &mut Option<String>) {
-    ui.horizontal(|ui| {
-        ui.add_space(depth as f32 * 14.0);
-        let eye = if layer.visible { "👁" } else { "·" };
-        let eye_color = if layer.visible { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
-        if ui.small_button(egui::RichText::new(eye).color(eye_color).size(11.0)).on_hover_text("Toggle Visibility").clicked() {
-            layer.visible = !layer.visible;
+/// Size of the canvas assumed for a puppet without one (the drawn starter puppet).
+const DEFAULT_CANVAS: f32 = 512.0;
+
+/// The rig layer tree. Rows keep their visibility and independence toggles;
+/// the selected row is highlighted, the names on the path to it are tinted,
+/// and a click on a name asks for that layer to be selected.
+struct LayerTree<'a> {
+    selected: Option<&'a str>,
+    ancestors: &'a [String],
+    collapsed: &'a mut BTreeSet<String>,
+    /// Scroll the selected row into view this frame.
+    reveal: bool,
+    clicked: Option<String>,
+}
+
+impl LayerTree<'_> {
+    fn draw(&mut self, ui: &mut egui::Ui, layer: &mut PuppetLayer, depth: usize) {
+        let is_selected = self.selected == Some(layer.id.as_str());
+        let on_path = self.ancestors.contains(&layer.id);
+        let expanded = !self.collapsed.contains(&layer.id);
+        let row = egui::Frame::NONE.fill(if is_selected { theme::BG_ROW_SELECTED } else { Color32::TRANSPARENT }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(depth as f32 * theme::LAYER_TREE_INDENT);
+                let eye = if layer.visible { "👁" } else { "·" };
+                let eye_color = if layer.visible { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
+                if ui.small_button(egui::RichText::new(eye).color(eye_color).size(11.0)).on_hover_text("Toggle Visibility").clicked() {
+                    layer.visible = !layer.visible;
+                }
+                let crown_color = if layer.independent { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_DISABLED };
+                if ui.small_button(egui::RichText::new("♛").color(crown_color).size(10.5)).on_hover_text("Toggle Independence").clicked() {
+                    layer.independent = !layer.independent;
+                }
+                if layer.children.is_empty() {
+                    ui.add_space(theme::LAYER_TREE_INDENT);
+                } else {
+                    let chevron = ui.small_button(if expanded { "⏷" } else { "⏵" }).on_hover_text(if expanded { "Collapse" } else { "Expand" });
+                    ui.ctx().accesskit_node_builder(chevron.id, |node| node.set_expanded(expanded));
+                    if chevron.clicked() {
+                        if expanded {
+                            self.collapsed.insert(layer.id.clone());
+                        } else {
+                            self.collapsed.remove(&layer.id);
+                        }
+                    }
+                }
+                // Selected and on-the-path names are accent; the selected row also has a background.
+                let name_color = if is_selected || on_path { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY };
+                let name =
+                    ui.add(egui::Button::new(egui::RichText::new(&layer.name).color(name_color).size(11.5)).selected(is_selected).frame(false));
+                if name.clicked() {
+                    self.clicked = Some(layer.id.clone());
+                }
+            });
+        });
+        if is_selected && self.reveal {
+            row.response.scroll_to_me(Some(egui::Align::Center));
         }
-        let crown_color = if layer.independent { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_DISABLED };
-        if ui.small_button(egui::RichText::new("♛").color(crown_color).size(10.5)).on_hover_text("Toggle Independence").clicked() {
-            layer.independent = !layer.independent;
+        if expanded {
+            for child in &mut layer.children {
+                self.draw(ui, child, depth + 1);
+            }
         }
-        let is_selected = selected_id.as_deref() == Some(layer.id.as_str());
-        let name_color = if is_selected { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY };
-        if ui.add(egui::Label::new(egui::RichText::new(&layer.name).color(name_color).size(11.5)).sense(egui::Sense::click())).clicked() {
-            *selected_id = Some(layer.id.clone());
-        }
-    });
-    for child in &mut layer.children {
-        draw_layer_tree(ui, child, depth + 1, selected_id);
     }
+}
+
+fn find_layer<'a>(layer: &'a PuppetLayer, id: &str) -> Option<&'a PuppetLayer> {
+    if layer.id == id {
+        return Some(layer);
+    }
+    layer.children.iter().find_map(|child| find_layer(child, id))
 }
 
 fn find_layer_mut<'a>(layer: &'a mut PuppetLayer, id: &str) -> Option<&'a mut PuppetLayer> {
@@ -1207,7 +1366,12 @@ fn draw_raster_puppet(
     let draw_h = canvas.y * scale;
     let origin = Pos2::new(target_rect.center().x - draw_w * 0.5, target_rect.center().y - draw_h * 0.5);
     let mut rctx = RasterContext { ctx, painter, origin, scale, swap_sets: &puppet.swap_sets, pose, triggers, textures };
-    draw_raster_layer(&mut rctx, &puppet.root);
+    draw_raster_puppet_at(&mut rctx, &puppet.root);
+}
+
+/// Draws a raster puppet with canvas (0, 0) at `rctx.origin` and `rctx.scale` screen pixels per canvas pixel.
+fn draw_raster_puppet_at(rctx: &mut RasterContext<'_>, root: &PuppetLayer) {
+    draw_raster_layer(rctx, root);
 }
 
 fn draw_raster_layer(rctx: &mut RasterContext<'_>, layer: &PuppetLayer) {

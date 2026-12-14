@@ -261,6 +261,12 @@ impl PuppetCraftApp {
                 Action::Preferences => menu_actions.push(MenuAction::ShowPreferences),
                 Action::KeyboardShortcuts => menu_actions.push(MenuAction::ShowShortcuts),
                 Action::Workspace(kind) => menu_actions.push(MenuAction::SwitchWorkspace(kind)),
+                Action::RigTool(tool) => {
+                    self.panel_state.active_rig_tool = tool;
+                    if !tool.implemented() {
+                        self.panel_state.status_message = Some(format!("{} is not implemented yet.", tool.label()));
+                    }
+                }
             }
         }
     }

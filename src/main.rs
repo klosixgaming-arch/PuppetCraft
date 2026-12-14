@@ -2,6 +2,7 @@ mod app;
 mod home;
 mod menu;
 mod panels;
+mod rig_canvas;
 mod selection_properties;
 mod shortcuts;
 mod theme;

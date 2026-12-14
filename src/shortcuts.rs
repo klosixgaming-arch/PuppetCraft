@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 
+use crate::rig_canvas::RigTool;
 use crate::workspace::WorkspaceKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub enum Action {
     Preferences,
     KeyboardShortcuts,
     Workspace(WorkspaceKind),
+    RigTool(RigTool),
 }
 
 pub struct Binding {
@@ -58,6 +60,14 @@ pub const BINDINGS: &[Binding] = &[
     bind(Action::Workspace(WorkspaceKind::Stream), ALT_SHIFT, Key::Num4, "Workspace: Stream"),
     bind(Action::PreviousFrame, Modifiers::COMMAND, Key::ArrowLeft, "Previous Frame"),
     bind(Action::NextFrame, Modifiers::COMMAND, Key::ArrowRight, "Next Frame"),
+    bind(Action::RigTool(RigTool::Select), Modifiers::NONE, Key::V, "Rig: Select Tool"),
+    bind(Action::RigTool(RigTool::Pan), Modifiers::NONE, Key::H, "Rig: Pan Tool"),
+    bind(Action::RigTool(RigTool::Zoom), Modifiers::NONE, Key::Z, "Rig: Zoom Tool"),
+    bind(Action::RigTool(RigTool::AddHandle), Modifiers::NONE, Key::L, "Rig: Handle Tool"),
+    bind(Action::RigTool(RigTool::AddStick), Modifiers::NONE, Key::S, "Rig: Stick Tool"),
+    bind(Action::RigTool(RigTool::AddPin), Modifiers::NONE, Key::P, "Rig: Pin Tool"),
+    bind(Action::RigTool(RigTool::AddDragHandle), Modifiers::NONE, Key::M, "Rig: Drag Handle Tool"),
+    bind(Action::RigTool(RigTool::AddDangle), Modifiers::NONE, Key::D, "Rig: Dangle Tool"),
     bind(Action::PlayStop, Modifiers::NONE, Key::Space, "Play / Stop"),
     bind(Action::GoToStart, Modifiers::NONE, Key::Home, "Go to Start"),
 ];
