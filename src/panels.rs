@@ -11,6 +11,7 @@ use puppetcraft_rig::{
     BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, WalkParams, sample_walk_cycle, solve_two_bone_ik,
 };
 
+use crate::shortcuts::{self, Action};
 use crate::theme;
 use crate::transport_bar;
 use crate::workspace::{PanelId, WorkspaceKind};
@@ -63,6 +64,8 @@ pub struct PanelState {
     pub layer_textures: HashMap<String, TextureHandle>,
     pub track_behaviors: Vec<(&'static str, bool, bool)>,
     pub status_message: Option<String>,
+    /// The dock panel under the pointer, for the maximize shortcut and the hover outline.
+    pub hovered_panel: Option<PanelId>,
 }
 
 impl Default for PanelState {
@@ -108,6 +111,7 @@ impl Default for PanelState {
                 ("Walk", true, true),
             ],
             status_message: None,
+            hovered_panel: None,
         }
     }
 }
@@ -135,6 +139,11 @@ impl TabViewer for StudioTabViewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        let panel_rect = ui.max_rect();
+        let hovered = ui.rect_contains_pointer(panel_rect);
+        if hovered {
+            self.state.hovered_panel = Some(*tab);
+        }
         match tab {
             PanelId::Project => self.draw_project_panel(ui),
             PanelId::History => self.draw_history_panel(ui),
@@ -145,6 +154,15 @@ impl TabViewer for StudioTabViewer<'_> {
             PanelId::Timeline => self.draw_timeline_panel(ui),
             PanelId::CameraMic => self.draw_camera_mic_panel(ui),
             PanelId::Properties => self.draw_properties_panel(ui),
+        }
+        // A thin outline marks the panel under the pointer, the one ` maximizes.
+        if hovered {
+            ui.painter().rect_stroke(
+                panel_rect,
+                0.0,
+                egui::Stroke::new(theme::PANEL_HOVER_OUTLINE_WIDTH, theme::PANEL_HOVER_OUTLINE),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -237,10 +255,10 @@ impl StudioTabViewer<'_> {
             ui.label(egui::RichText::new("• Project opened").color(theme::TEXT_PRIMARY).size(12.0));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Undo").clicked() {
+                if ui.button("Undo").on_hover_text(shortcuts::with_shortcut(ui.ctx(), "Undo", Action::Undo)).clicked() {
                     let _ = self.session.execute("edit.undo", &serde_json::json!({}));
                 }
-                if ui.button("Redo").clicked() {
+                if ui.button("Redo").on_hover_text(shortcuts::with_shortcut(ui.ctx(), "Redo", Action::Redo)).clicked() {
                     let _ = self.session.execute("edit.redo", &serde_json::json!({}));
                 }
             });
@@ -305,11 +323,12 @@ impl StudioTabViewer<'_> {
                             let active = self.state.trigger_runtime.is_trigger_active(&swap_sets_snapshot, &trig.id);
                             ui.horizontal(|ui| {
                                 let dot = if active { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_DISABLED };
-                                if ui.small_button(egui::RichText::new("●").color(dot)).clicked() {
+                                let fire_tip = trig.key.as_deref().map_or_else(|| "Fire Trigger".to_owned(), |key| format!("Fire Trigger ({key})"));
+                                if ui.small_button(egui::RichText::new("●").color(dot)).on_hover_text(fire_tip).clicked() {
                                     fire_id = Some(trig.id.clone());
                                 }
                                 let key_text = trig.key.as_deref().unwrap_or("—");
-                                ui.label(egui::RichText::new(format!("[{key_text}]")).color(theme::ACCENT_BLUE_TEXT).monospace().size(11.0));
+                                ui.label(egui::RichText::new(format!("[{key_text}]")).color(theme::READ_ONLY_VALUE).monospace().size(11.0));
                                 ui.label(egui::RichText::new(&trig.name).color(theme::TEXT_PRIMARY).size(11.5));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let mut latch = trig.latch;
@@ -480,7 +499,7 @@ impl StudioTabViewer<'_> {
                         });
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new("50% ▾").color(theme::ACCENT_BLUE_TEXT).size(11.5));
+                        ui.label(egui::RichText::new("50% ▾").color(theme::READ_ONLY_VALUE).size(11.5));
                     });
                 });
             });
@@ -1013,7 +1032,7 @@ fn property_slider_row(ui: &mut egui::Ui, label: &str, value: &mut f32, range: s
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).color(theme::TEXT_MUTED).size(11.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::DragValue::new(value).range(range).suffix(suffix).speed(0.5));
+            theme::editable_number(ui, egui::DragValue::new(value).range(range).suffix(suffix).speed(0.5));
         });
     });
 }

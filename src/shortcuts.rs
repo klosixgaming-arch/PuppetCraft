@@ -22,6 +22,7 @@ pub enum Action {
     Preferences,
     KeyboardShortcuts,
     Workspace(WorkspaceKind),
+    MaximizePanel,
 }
 
 pub struct Binding {
@@ -58,6 +59,7 @@ pub const BINDINGS: &[Binding] = &[
     bind(Action::Workspace(WorkspaceKind::Stream), ALT_SHIFT, Key::Num4, "Workspace: Stream"),
     bind(Action::PreviousFrame, Modifiers::COMMAND, Key::ArrowLeft, "Previous Frame"),
     bind(Action::NextFrame, Modifiers::COMMAND, Key::ArrowRight, "Next Frame"),
+    bind(Action::MaximizePanel, Modifiers::NONE, Key::Backtick, "Maximize / Restore Panel Under Pointer"),
     bind(Action::PlayStop, Modifiers::NONE, Key::Space, "Play / Stop"),
     bind(Action::GoToStart, Modifiers::NONE, Key::Home, "Go to Start"),
 ];

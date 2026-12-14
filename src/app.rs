@@ -219,10 +219,10 @@ impl PuppetCraftApp {
                     if ui.small_button("⇪").on_hover_text("Export (not yet implemented)").clicked() {
                         actions.push(MenuAction::Stub("Export"));
                     }
-                    if ui.small_button("↪").on_hover_text("Redo").clicked() {
+                    if ui.small_button("↪").on_hover_text(shortcuts::with_shortcut(ui.ctx(), "Redo", Action::Redo)).clicked() {
                         actions.push(MenuAction::Redo);
                     }
-                    if ui.small_button("↩").on_hover_text("Undo").clicked() {
+                    if ui.small_button("↩").on_hover_text(shortcuts::with_shortcut(ui.ctx(), "Undo", Action::Undo)).clicked() {
                         actions.push(MenuAction::Undo);
                     }
                     ui.label(egui::RichText::new("STUDIO").color(theme::TEXT_MUTED).size(10.5).strong());
@@ -261,6 +261,16 @@ impl PuppetCraftApp {
                 Action::Preferences => menu_actions.push(MenuAction::ShowPreferences),
                 Action::KeyboardShortcuts => menu_actions.push(MenuAction::ShowShortcuts),
                 Action::Workspace(kind) => menu_actions.push(MenuAction::SwitchWorkspace(kind)),
+                Action::MaximizePanel => {
+                    let was_maximized = self.workspaces.is_maximized();
+                    self.workspaces.toggle_maximize(self.panel_state.hovered_panel);
+                    let key = shortcuts::binding(Action::MaximizePanel).map(|b| ctx.format_shortcut(&b.shortcut)).unwrap_or_default();
+                    if self.workspaces.is_maximized() {
+                        self.panel_state.status_message = Some(format!("Panel maximized. Press {key} again to restore the layout."));
+                    } else if was_maximized {
+                        self.panel_state.status_message = Some("Restored the panel layout.".to_owned());
+                    }
+                }
             }
         }
     }
@@ -362,7 +372,7 @@ impl eframe::App for PuppetCraftApp {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(msg).color(theme::TEXT_MUTED).size(11.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("✕").on_hover_text("Dismiss Message").clicked() {
                                 self.panel_state.status_message = None;
                             }
                         });
@@ -380,6 +390,8 @@ impl eframe::App for PuppetCraftApp {
                 self.handle_home_actions(home_actions);
             } else {
                 let workspace = self.workspaces.active;
+                // Recomputed while the panels draw; the maximize shortcut uses last frame's value.
+                self.panel_state.hovered_panel = None;
                 let dock_style = theme::dock_style(ui.style());
                 if let Some(dock_state) = self.workspaces.active_dock_mut() {
                     let mut viewer = StudioTabViewer {
@@ -462,7 +474,7 @@ impl eframe::App for PuppetCraftApp {
                 if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
                     ui.horizontal(|ui| {
                         ui.label("Scene Frame Rate (FPS):");
-                        ui.add(egui::DragValue::new(&mut scene.fps).range(12.0..=60.0).speed(1.0));
+                        theme::editable_number(ui, egui::DragValue::new(&mut scene.fps).range(12.0..=60.0).speed(1.0));
                     });
                 }
                 ui.checkbox(&mut self.menu_settings.snap_to_frames, "Snap Timeline to Frames");

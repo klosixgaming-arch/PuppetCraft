@@ -100,15 +100,15 @@ pub fn draw(ui: &mut egui::Ui, session: &mut Session, recording: bool, status_me
             ui.add_space(8.0);
             let speed_label = ui.label(RichText::new(text::SPEED).size(theme::FONT_SIZE_TRANSPORT_DETAIL).color(theme::TEXT_MUTED));
             let mut speed = transport.speed();
-            let speed_field = ui
-                .add(egui::DragValue::new(&mut speed).range(MIN_SPEED..=MAX_SPEED).speed(0.05).fixed_decimals(1).suffix("x"))
-                .labelled_by(speed_label.id);
+            let speed_field =
+                theme::editable_number(ui, egui::DragValue::new(&mut speed).range(MIN_SPEED..=MAX_SPEED).speed(0.05).fixed_decimals(1).suffix("x"))
+                    .labelled_by(speed_label.id);
             if speed_field.changed() {
                 commands.push(("transport.set_speed", serde_json::json!({ "speed": speed })));
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("(70%) ▾").color(theme::ACCENT_BLUE_TEXT).size(11.5));
+                ui.label(RichText::new("(70%) ▾").color(theme::READ_ONLY_VALUE).size(11.5));
                 ui.label(RichText::new("↺  ▦  📷  ◈").color(theme::TEXT_MUTED).size(12.0));
             });
         });

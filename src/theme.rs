@@ -25,6 +25,23 @@ pub const TAKE_SLATE: Color32 = Color32::from_rgb(0x6D, 0x7A, 0x85);
 pub const TAKE_OLIVE: Color32 = Color32::from_rgb(0x5E, 0x7D, 0x4E);
 pub const TAKE_TEAL: Color32 = Color32::from_rgb(0x2E, 0x7A, 0x7B);
 
+/// Numbers the user can drag or type are drawn in the accent colour; values
+/// they cannot change are grey, so the two read apart at a glance.
+pub const EDITABLE_NUMBER: Color32 = ACCENT_BLUE_TEXT;
+pub const READ_ONLY_VALUE: Color32 = TEXT_MUTED;
+/// Outline of the dock panel under the pointer.
+pub const PANEL_HOVER_OUTLINE: Color32 = ACCENT_BLUE;
+pub const PANEL_HOVER_OUTLINE_WIDTH: f32 = 1.0;
+
+/// Adds a number field drawn in [`EDITABLE_NUMBER`].
+pub fn editable_number(ui: &mut egui::Ui, field: egui::DragValue<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().override_text_color = Some(EDITABLE_NUMBER);
+        ui.add(field)
+    })
+    .inner
+}
+
 /// Transport bar under the stage.
 pub const TRANSPORT_BAR_HEIGHT: f32 = 48.0;
 pub const FONT_SIZE_TIMECODE: f32 = 18.0;
