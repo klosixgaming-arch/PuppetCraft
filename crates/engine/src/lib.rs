@@ -1,3 +1,4 @@
+pub mod selection;
 pub mod transport;
 
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use puppetcraft_doc::{Document, MarkerKind, Scene, Take, TakePayload, Timeline, 
 use puppetcraft_lipsync::{LipSyncError, Viseme, compute_viseme_track, decode_audio_auto};
 use puppetcraft_render::{encode_png, render_frame};
 use puppetcraft_rig::import::{ImportError, import_bytes};
+use selection::Selection;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transport::{MAX_SPEED, MIN_SPEED, Timecode, Transport};
@@ -39,6 +41,8 @@ pub enum EngineError {
     InvalidArgument { command: String, reason: String },
     #[error("{0} needs an active scene, and the document has none")]
     NoActiveScene(String),
+    #[error("{command}: {what} not found")]
+    NotFound { command: String, what: String },
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
 }
@@ -79,6 +83,7 @@ pub struct Session {
     pub document: Document,
     pub access: AccessPolicy,
     transport: Transport,
+    selection: Selection,
     undo_stack: Vec<Document>,
     redo_stack: Vec<Document>,
 }
@@ -92,7 +97,20 @@ impl Default for Session {
 impl Session {
     #[must_use]
     pub fn new(document: Document) -> Self {
-        Self { document, access: AccessPolicy::default(), transport: Transport::default(), undo_stack: Vec::new(), redo_stack: Vec::new() }
+        Self {
+            document,
+            access: AccessPolicy::default(),
+            transport: Transport::default(),
+            selection: Selection::None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    /// The selected puppet or take, if any. Change it with the `selection.*` commands.
+    #[must_use]
+    pub fn selection(&self) -> &Selection {
+        &self.selection
     }
 
     /// Play/stop state, playhead and speed. Change it with the `transport.*` commands.
@@ -158,6 +176,21 @@ impl Session {
             CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
             CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
             CommandSpec {
+                id: "selection.select_take".to_owned(),
+                label: "Select Take".to_owned(),
+                description: "Select {\"take\": id} on the active scene's timeline, replacing the selection.".to_owned(),
+            },
+            CommandSpec {
+                id: "selection.select_puppet".to_owned(),
+                label: "Select Puppet".to_owned(),
+                description: "Select {\"puppet\": id} in the active scene, replacing the selection.".to_owned(),
+            },
+            CommandSpec {
+                id: "selection.clear".to_owned(),
+                label: "Clear Selection".to_owned(),
+                description: "Select nothing; Properties then shows the scene.".to_owned(),
+            },
+            CommandSpec {
                 id: "transport.toggle_play".to_owned(),
                 label: "Play/Stop".to_owned(),
                 description: "Start playback if stopped, stop it if playing. The playhead stays where it is.".to_owned(),
@@ -207,6 +240,7 @@ impl Session {
                 self.push_undo();
                 self.document = Document::sample();
                 self.transport = Transport::default();
+                self.keep_playhead_in_scene();
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title }))
             }
             "doc.rename" => {
@@ -429,6 +463,7 @@ impl Session {
                 }
             }
             id if id.starts_with("transport.") => self.execute_transport(id, args),
+            id if id.starts_with("selection.") => self.execute_selection(id, args),
             other => Err(EngineError::UnknownCommand(other.to_owned())),
         }
     }
@@ -479,11 +514,36 @@ impl Session {
         self.document.scenes.get(self.document.active_scene)
     }
 
+    /// Selection changes what is selected, not the document, so it is not an undo step.
+    fn execute_selection(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let id_arg = |key: &str| {
+            args.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(command_id, &format!("expected an id in \"{key}\"")))
+        };
+        let selection = match command_id {
+            "selection.select_take" => Selection::Take(id_arg("take")?),
+            "selection.select_puppet" => Selection::Puppet(id_arg("puppet")?),
+            "selection.clear" => Selection::None,
+            other => return Err(EngineError::UnknownCommand(other.to_owned())),
+        };
+        if !selection.exists_in(self.active_scene()) {
+            return Err(EngineError::NotFound { command: command_id.to_owned(), what: format!("{selection:?} in the active scene") });
+        }
+        self.selection = selection;
+        Ok(serde_json::json!({ "ok": true, "selection": self.selection }))
+    }
+
     /// After the document changed under the transport (new, open, undo, redo,
-    /// new scene), keep the playhead inside the active scene.
+    /// new scene), keep the playhead inside the active scene and drop a
+    /// selection whose puppet or take is gone.
     fn keep_playhead_in_scene(&mut self) {
         if let Some(duration) = self.active_scene().map(|scene| scene.timeline.duration_frames) {
             self.transport.clamp_to(duration);
+        }
+        if !self.selection.exists_in(self.active_scene()) {
+            self.selection = Selection::None;
         }
     }
 
@@ -634,5 +694,36 @@ mod tests {
         session.execute("transport.advance", &serde_json::json!({ "seconds": 8.5 / fps })).unwrap();
         assert!(!session.transport().playing());
         assert_eq!(session.transport().frame(), 15, "stops on the marker it passed");
+    }
+
+    #[test]
+    fn a_selection_whose_take_is_gone_after_new_or_undo_is_dropped() {
+        let mut document = Document::sample();
+        document.scenes[0].timeline.takes[0].id = "only-in-this-document".to_owned();
+        let mut session = Session::new(document);
+        session.execute("selection.select_take", &serde_json::json!({ "take": "only-in-this-document" })).unwrap();
+        session.execute("doc.new", &serde_json::json!({})).unwrap();
+        assert_eq!(session.selection(), &Selection::None, "doc.new");
+
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        session.execute("selection.select_take", &serde_json::json!({ "take": "only-in-this-document" })).unwrap();
+        session.execute("edit.redo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.selection(), &Selection::None, "redo");
+    }
+
+    #[test]
+    fn selecting_something_missing_is_refused_and_keeps_the_selection() {
+        let mut session = Session::default();
+        let take = session.document.scenes[0].timeline.takes[0].id.clone();
+        session.execute("selection.select_take", &serde_json::json!({ "take": take })).unwrap();
+        let before = session.selection().clone();
+        for (command, args) in [
+            ("selection.select_take", serde_json::json!({ "take": "no-such-take" })),
+            ("selection.select_puppet", serde_json::json!({ "puppet": "no-such-puppet" })),
+            ("selection.select_take", serde_json::json!({ "puppet": take })),
+        ] {
+            assert!(session.execute(command, &args).is_err(), "{command} {args}");
+            assert_eq!(session.selection(), &before, "{command} {args}");
+        }
     }
 }
