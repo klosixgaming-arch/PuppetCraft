@@ -168,6 +168,15 @@ pub const BG_SECTION_STRIP: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
 /// Units after a number are muted.
 pub const UNIT_TEXT: Color32 = TEXT_MUTED;
 pub const TOOLTIP_DELAY_SECS: f32 = 0.8;
+/// Dialogs.
+pub const DIALOG_WIDTH: f32 = 520.0;
+pub const DIALOG_CATEGORY_WIDTH: f32 = 110.0;
+/// Labels in a dialog row end on this seam.
+pub const DIALOG_LABEL_WIDTH: f32 = 140.0;
+pub const SHORTCUT_DIALOG_WIDTH: f32 = 620.0;
+pub const SHORTCUT_LIST_HEIGHT: f32 = 220.0;
+pub const KEY_CAP: f32 = 36.0;
+pub const KEY_BOUND: Color32 = Color32::from_rgb(0x24, 0x4E, 0x80);
 
 /// Groups digits in threes with commas: "1920" → "1,920". Leaves a sign and decimals alone.
 #[must_use]

@@ -1,4 +1,5 @@
 mod app;
+mod dialogs;
 mod home;
 mod menu;
 mod panels;

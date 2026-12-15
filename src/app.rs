@@ -5,6 +5,7 @@ use puppetcraft_engine::Session;
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::Puppet;
 
+use crate::dialogs;
 use crate::home::{self, HomeAction};
 use crate::menu::{self, MenuAction, MenuSettings};
 use crate::panels::{PanelState, StudioTabViewer};
@@ -59,6 +60,7 @@ pub struct PuppetCraftApp {
     ui_scale: f32,
     show_about: bool,
     theme_applied: bool,
+    preferences: dialogs::PreferencesDialog,
     /// Wall-clock time (`egui::InputState::time`) of the last playback tick while playing.
     last_playback_tick: Option<f64>,
 }
@@ -79,6 +81,7 @@ impl Default for PuppetCraftApp {
             ui_scale: 1.0,
             show_about: false,
             theme_applied: false,
+            preferences: dialogs::PreferencesDialog::default(),
             last_playback_tick: None,
         }
     }
@@ -437,55 +440,11 @@ impl eframe::App for PuppetCraftApp {
         }
 
         if self.show_shortcuts {
-            let mut open = self.show_shortcuts;
-            egui::Window::new("Keyboard Shortcuts").open(&mut open).default_width(440.0).show(ctx, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.shortcuts_filter).hint_text("Filter shortcuts...").desired_width(f32::INFINITY));
-                ui.add_space(6.0);
-                let filter = self.shortcuts_filter.to_ascii_lowercase();
-                let mut entries: Vec<(&str, String)> =
-                    shortcuts::BINDINGS.iter().map(|binding| (binding.label, ctx.format_shortcut(&binding.shortcut))).collect();
-                entries.push(("Puppet Triggers", "1 / 2 / 3".to_owned()));
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                    for (action, keys) in &entries {
-                        if !filter.is_empty() && !action.to_ascii_lowercase().contains(&filter) && !keys.to_ascii_lowercase().contains(&filter) {
-                            continue;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(*action).color(theme::TEXT_PRIMARY).size(12.0));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(egui::RichText::new(keys.as_str()).color(theme::ACCENT_BLUE_TEXT).monospace().size(11.5));
-                            });
-                        });
-                    }
-                });
-            });
-            self.show_shortcuts = open;
+            self.show_shortcuts = dialogs::shortcuts(ctx, &mut self.shortcuts_filter);
         }
 
         if self.show_preferences {
-            let mut open = self.show_preferences;
-            egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false).default_width(360.0).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Interface Scale:");
-                    if ui.add(egui::Slider::new(&mut self.ui_scale, 0.8..=1.6).step_by(0.05)).changed() {
-                        ctx.set_zoom_factor(self.ui_scale);
-                    }
-                });
-                if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
-                    ui.horizontal(|ui| {
-                        ui.label("Scene Frame Rate (FPS):");
-                        theme::editable_number(ui, egui::DragValue::new(&mut scene.fps).range(12.0..=60.0).speed(1.0));
-                    });
-                }
-                ui.checkbox(&mut self.menu_settings.snap_to_frames, "Snap Timeline to Frames");
-                ui.checkbox(&mut self.menu_settings.countdown_before_recording, "Countdown Before Recording");
-                ui.add_space(8.0);
-                if theme::pill(ui, "Reset UI Scale", false).clicked() {
-                    self.ui_scale = 1.0;
-                    ctx.set_zoom_factor(1.0);
-                }
-            });
-            self.show_preferences = open;
+            self.show_preferences = self.preferences.show(ctx, &mut self.ui_scale, &mut self.menu_settings, &mut self.session);
         }
 
         if self.show_about {
