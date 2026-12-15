@@ -27,6 +27,8 @@ pub const TAKE_TEAL: Color32 = Color32::from_rgb(0x2E, 0x7A, 0x7B);
 
 /// Rig layer tree: indent per depth, also the width of a row's empty chevron cell.
 pub const LAYER_TREE_INDENT: f32 = 14.0;
+/// Width of a layer row's eye cell, kept when a swap-set member has no eye.
+pub const LAYER_TREE_EYE_CELL: f32 = 20.0;
 /// Editable numbers are drawn in this colour.
 pub const EDITABLE_NUMBER: Color32 = ACCENT_BLUE_TEXT;
 

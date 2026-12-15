@@ -9,6 +9,7 @@ use puppetcraft_engine::selection::Selection;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::pick;
+use puppetcraft_rig::tree as rig_tree;
 use puppetcraft_rig::{
     BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, WalkParams, sample_walk_cycle, solve_two_bone_ik,
 };
@@ -59,6 +60,8 @@ pub struct PanelState {
     pub rig_collapsed: BTreeSet<String>,
     /// Scroll the layer tree to the selected row on the next draw (set by a canvas pick).
     pub rig_reveal_selection: bool,
+    /// Layer row to give keyboard focus on the next draw.
+    pub rig_focus_layer: Option<String>,
     /// Size of the rig canvas panel last frame, so the zoom menu can keep the view centre.
     pub rig_canvas_size: GeomVec2,
     pub layer_textures: HashMap<String, TextureHandle>,
@@ -97,6 +100,7 @@ impl Default for PanelState {
             rig_view: None,
             rig_collapsed: BTreeSet::new(),
             rig_reveal_selection: false,
+            rig_focus_layer: None,
             rig_canvas_size: GeomVec2::new(1.0, 1.0),
             layer_textures: HashMap::new(),
             track_behaviors: vec![
@@ -437,18 +441,33 @@ impl StudioTabViewer<'_> {
                                 self.state.rig_collapsed.remove(id);
                             }
                         }
+                        let keep = rig_tree::search_keep(&p.root, &self.state.rig_search);
+                        let swap_members = rig_tree::swap_set_members(&p.swap_sets);
                         let mut tree = LayerTree {
                             selected: selected_layer.as_deref(),
                             ancestors: &ancestors,
                             collapsed: &mut self.state.rig_collapsed,
+                            keep: keep.as_ref(),
+                            swap_members: &swap_members,
                             reveal: std::mem::take(&mut self.state.rig_reveal_selection),
+                            focus: self.state.rig_focus_layer.take(),
                             clicked: None,
+                            moved: None,
                         };
                         egui::ScrollArea::vertical().max_height(ui.available_height() - 88.0).show(ui, |ui| {
                             tree.draw(ui, &mut p.root, 0);
                         });
                         if let Some(id) = tree.clicked {
                             commands.push(("selection.select_layer", serde_json::json!({ "layer": id })));
+                        }
+                        // Up/Down from a focused row: select the previous/next visible row and move focus with it.
+                        if let Some(delta) = tree.moved {
+                            let rows = rig_tree::visible_rows(&p.root, &self.state.rig_collapsed, keep.as_ref());
+                            if let Some(id) = rig_tree::step(&rows, selected_layer.as_deref(), delta) {
+                                commands.push(("selection.select_layer", serde_json::json!({ "layer": id })));
+                                self.state.rig_focus_layer = Some(id);
+                                self.state.rig_reveal_selection = true;
+                            }
                         }
                         if let Some(sel_id) = selected_layer.clone() {
                             if let Some(layer) = find_layer_mut(&mut p.root, &sel_id) {
@@ -1262,47 +1281,102 @@ struct LayerTree<'a> {
     selected: Option<&'a str>,
     ancestors: &'a [String],
     collapsed: &'a mut BTreeSet<String>,
+    /// While searching, the layers to show (matches and their ancestors), all open.
+    keep: Option<&'a BTreeSet<String>>,
+    /// Layers whose visibility a swap set decides: their eye cell stays empty.
+    swap_members: &'a BTreeSet<String>,
     /// Scroll the selected row into view this frame.
     reveal: bool,
+    /// Give this row keyboard focus this frame (after an Up/Down move).
+    focus: Option<String>,
     clicked: Option<String>,
+    /// Up (-1) or Down (+1) pressed on a focused row.
+    moved: Option<isize>,
 }
 
 impl LayerTree<'_> {
     fn draw(&mut self, ui: &mut egui::Ui, layer: &mut PuppetLayer, depth: usize) {
+        if self.keep.is_some_and(|keep| !keep.contains(&layer.id)) {
+            return;
+        }
         let is_selected = self.selected == Some(layer.id.as_str());
         let on_path = self.ancestors.contains(&layer.id);
-        let expanded = !self.collapsed.contains(&layer.id);
+        let has_children = !layer.children.is_empty();
+        let mut expanded = self.keep.is_some() || !self.collapsed.contains(&layer.id);
         let row = egui::Frame::NONE.fill(if is_selected { theme::BG_ROW_SELECTED } else { Color32::TRANSPARENT }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(depth as f32 * theme::LAYER_TREE_INDENT);
-                let eye = if layer.visible { "👁" } else { "·" };
-                let eye_color = if layer.visible { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
-                if ui.small_button(egui::RichText::new(eye).color(eye_color).size(11.0)).on_hover_text("Toggle Visibility").clicked() {
-                    layer.visible = !layer.visible;
+                if self.swap_members.contains(&layer.id) {
+                    // The swap set shows one member at a time, so the layer has no eye of its own.
+                    ui.add_space(theme::LAYER_TREE_EYE_CELL);
+                } else {
+                    let eye = if layer.visible { "👁" } else { "·" };
+                    let eye_color = if layer.visible { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
+                    let eye_button = ui.add_sized(
+                        egui::vec2(theme::LAYER_TREE_EYE_CELL, theme::LAYER_TREE_EYE_CELL),
+                        egui::Button::new(egui::RichText::new(eye).color(eye_color).size(11.0)).small(),
+                    );
+                    if eye_button.on_hover_text("Toggle Visibility").clicked() {
+                        layer.visible = !layer.visible;
+                    }
                 }
                 let crown_color = if layer.independent { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_DISABLED };
                 if ui.small_button(egui::RichText::new("♛").color(crown_color).size(10.5)).on_hover_text("Toggle Independence").clicked() {
                     layer.independent = !layer.independent;
                 }
-                if layer.children.is_empty() {
-                    ui.add_space(theme::LAYER_TREE_INDENT);
-                } else {
+                if has_children {
                     let chevron = ui.small_button(if expanded { "⏷" } else { "⏵" }).on_hover_text(if expanded { "Collapse" } else { "Expand" });
                     ui.ctx().accesskit_node_builder(chevron.id, |node| node.set_expanded(expanded));
                     if chevron.clicked() {
-                        if expanded {
-                            self.collapsed.insert(layer.id.clone());
-                        } else {
-                            self.collapsed.remove(&layer.id);
-                        }
+                        expanded = !expanded;
+                        self.set_collapsed(&layer.id, !expanded);
                     }
+                } else {
+                    ui.add_space(theme::LAYER_TREE_INDENT);
                 }
                 // Selected and on-the-path names are accent; the selected row also has a background.
                 let name_color = if is_selected || on_path { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_PRIMARY };
-                let name =
-                    ui.add(egui::Button::new(egui::RichText::new(&layer.name).color(name_color).size(11.5)).selected(is_selected).frame(false));
+                let name = ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(&layer.name).color(name_color).size(11.5))
+                            .selected(is_selected)
+                            .frame(false)
+                            .truncate(),
+                    )
+                    .on_hover_text(&layer.name);
+                if has_children {
+                    ui.ctx().accesskit_node_builder(name.id, |node| node.set_expanded(expanded));
+                }
+                if self.focus.as_deref() == Some(layer.id.as_str()) {
+                    name.request_focus();
+                }
                 if name.clicked() {
                     self.clicked = Some(layer.id.clone());
+                }
+                if name.has_focus() {
+                    // Arrow keys belong to the tree while a row has focus.
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(name.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
+                    });
+                    let (up, down, left, right) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::ArrowUp),
+                            i.key_pressed(egui::Key::ArrowDown),
+                            i.key_pressed(egui::Key::ArrowLeft),
+                            i.key_pressed(egui::Key::ArrowRight),
+                        )
+                    });
+                    if up {
+                        self.moved = Some(-1);
+                    } else if down {
+                        self.moved = Some(1);
+                    } else if has_children && right && !expanded {
+                        expanded = true;
+                        self.set_collapsed(&layer.id, false);
+                    } else if has_children && left && expanded {
+                        expanded = false;
+                        self.set_collapsed(&layer.id, true);
+                    }
                 }
             });
         });
@@ -1313,6 +1387,15 @@ impl LayerTree<'_> {
             for child in &mut layer.children {
                 self.draw(ui, child, depth + 1);
             }
+        }
+    }
+
+    /// Collapsing while searching changes the saved state, which shows again once the search is cleared.
+    fn set_collapsed(&mut self, id: &str, collapsed: bool) {
+        if collapsed {
+            self.collapsed.insert(id.to_owned());
+        } else {
+            self.collapsed.remove(id);
         }
     }
 }

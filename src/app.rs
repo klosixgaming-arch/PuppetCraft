@@ -306,9 +306,12 @@ impl eframe::App for PuppetCraftApp {
         if !ctx.wants_keyboard_input() {
             let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
             // Ctrl/Cmd+arrows step frames, so they do not walk.
+            let control_focused = ctx.memory(|m| m.focused().is_some());
             let (left_held, right_held) = ctx.input(|i| {
                 let stepping = i.modifiers.command;
-                (!stepping && i.key_down(egui::Key::ArrowLeft), !stepping && i.key_down(egui::Key::ArrowRight))
+                // Arrow keys on a focused control (the layer tree, the rulers) do not walk.
+                let walk = !stepping && !control_focused;
+                (walk && i.key_down(egui::Key::ArrowLeft), walk && i.key_down(egui::Key::ArrowRight))
             });
             let dir = match (left_held, right_held) {
                 (true, false) => -1.0_f32,
