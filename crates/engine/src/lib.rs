@@ -5,7 +5,7 @@ use puppetcraft_doc::{Document, MarkerKind, Scene, Take, TakePayload, Timeline, 
 use puppetcraft_lipsync::{LipSyncError, Viseme, compute_viseme_track, decode_audio_auto};
 use puppetcraft_render::{encode_png, render_frame};
 use puppetcraft_rig::Puppet;
-use puppetcraft_rig::behavior::{Behavior, ParamInput};
+use puppetcraft_rig::behavior::{Behavior, BehaviorKind, ParamInput, default_behavior};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -173,6 +173,42 @@ impl Session {
                 description:
                     "Set {\"param\": id} of {\"behavior\": id} to {\"value\": bool, number, or a choice's text}. Numbers are kept in range. Undoable."
                         .to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.reset_param".to_owned(),
+                label: "Reset Behavior Parameter".to_owned(),
+                description: "Put {\"param\": id} of {\"behavior\": id} back to its default. Undoable; nothing is recorded if it already is."
+                    .to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.rename".to_owned(),
+                label: "Rename Behavior".to_owned(),
+                description: "Set the {\"name\": text} of {\"behavior\": id}. Undoable.".to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.set_hidden".to_owned(),
+                label: "Hide Behavior in Record List".to_owned(),
+                description: "Set whether {\"behavior\": id} is {\"hidden\": bool} from the record-mode list. Undoable.".to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.set_default_armed".to_owned(),
+                label: "Set Default Arming".to_owned(),
+                description: "Set whether {\"input\": id} of {\"behavior\": id} is {\"armed\": bool} by default. Undoable.".to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.remove".to_owned(),
+                label: "Remove Behavior".to_owned(),
+                description: "Remove {\"behavior\": id} from its puppet. Undoable.".to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.add".to_owned(),
+                label: "Add Behavior".to_owned(),
+                description: "Add a behavior of {\"kind\": id} with default parameters to the puppet. Undoable.".to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.remove_all".to_owned(),
+                label: "Remove All Behaviors".to_owned(),
+                description: "Remove every behavior from the puppet. Undoable.".to_owned(),
             },
         ]
     }
@@ -418,7 +454,8 @@ impl Session {
                     Ok(serde_json::json!({ "ok": true, "redone": false }))
                 }
             }
-            "behavior.set_enabled" | "behavior.set_armed" | "behavior.set_param" => self.execute_behavior(command_id, args),
+            "behavior.add" | "behavior.remove_all" => self.execute_puppet_behaviors(command_id, args),
+            id if id.starts_with("behavior.") => self.execute_behavior(command_id, args),
             other => Err(EngineError::UnknownCommand(other.to_owned())),
         }
     }
@@ -427,19 +464,38 @@ impl Session {
     /// changes nothing, and adds an undo step only when something changed.
     fn execute_behavior(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
         let mut document = self.document.clone();
+        if command_id == "behavior.remove" {
+            let id = find_behavior_mut(&mut document, command_id, args)?.id.clone();
+            find_puppet_mut(&mut document, command_id, args)?.behaviors.retain(|b| b.id != id);
+            return Ok(self.commit_document(document));
+        }
         let behavior = find_behavior_mut(&mut document, command_id, args)?;
         let refused = |err: puppetcraft_rig::behavior::BehaviorError| invalid(command_id, &err.to_string());
         match command_id {
-            "behavior.set_enabled" => behavior.enabled = bool_arg(command_id, args, "enabled")?,
-            "behavior.set_armed" => {
-                let armed = bool_arg(command_id, args, "armed")?;
-                let input = match args.get("input") {
-                    None | Some(serde_json::Value::Null) => None,
-                    Some(value) => Some(value.as_str().ok_or_else(|| invalid(command_id, "\"input\" must be an input id"))?),
-                };
-                behavior.set_armed(input, armed).map_err(refused)?;
+            "behavior.reset_param" => {
+                let param = args
+                    .get("param")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| invalid(command_id, "expected a parameter id in \"param\""))?;
+                behavior.reset_param(param).map_err(refused)?;
             }
-            _ => {
+            "behavior.rename" => {
+                let name = args.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+                name.ok_or_else(|| invalid(command_id, "expected a non-empty \"name\""))?.clone_into(&mut behavior.name);
+            }
+            "behavior.set_hidden" => behavior.hidden_in_record = bool_arg(command_id, args, "hidden")?,
+            "behavior.set_default_armed" => {
+                let armed = bool_arg(command_id, args, "armed")?;
+                let input =
+                    args.get("input").and_then(serde_json::Value::as_str).ok_or_else(|| invalid(command_id, "expected an input id in \"input\""))?;
+                let found = behavior
+                    .inputs
+                    .iter_mut()
+                    .find(|i| i.id == input)
+                    .ok_or_else(|| EngineError::NotFound { command: command_id.to_owned(), what: format!("input \"{input}\"") })?;
+                found.armed_by_default = armed;
+            }
+            "behavior.set_param" => {
                 let param = args
                     .get("param")
                     .and_then(serde_json::Value::as_str)
@@ -452,13 +508,54 @@ impl Session {
                 };
                 behavior.set_param(param, value).map_err(refused)?;
             }
+            "behavior.set_enabled" => behavior.enabled = bool_arg(command_id, args, "enabled")?,
+            "behavior.set_armed" => {
+                let armed = bool_arg(command_id, args, "armed")?;
+                let input = match args.get("input") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(value.as_str().ok_or_else(|| invalid(command_id, "\"input\" must be an input id"))?),
+                };
+                behavior.set_armed(input, armed).map_err(refused)?;
+            }
+            other => return Err(EngineError::UnknownCommand(other.to_owned())),
         }
+        Ok(self.commit_document(document))
+    }
+
+    /// Takes an edited copy of the document: one undo step when it differs, none otherwise.
+    fn commit_document(&mut self, document: Document) -> serde_json::Value {
         let changed = document != self.document;
         if changed {
             self.push_undo();
             self.document = document;
         }
-        Ok(serde_json::json!({ "ok": true, "changed": changed }))
+        serde_json::json!({ "ok": true, "changed": changed })
+    }
+
+    /// Adds a behaviour by kind, or removes every behaviour, on a puppet.
+    fn execute_puppet_behaviors(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let mut document = self.document.clone();
+        let puppet = find_puppet_mut(&mut document, command_id, args)?;
+        if command_id == "behavior.remove_all" {
+            puppet.behaviors.clear();
+            return Ok(self.commit_document(document));
+        }
+        let kind_id =
+            args.get("kind").and_then(serde_json::Value::as_str).ok_or_else(|| invalid(command_id, "expected a behavior kind in \"kind\""))?;
+        let kind = BehaviorKind::ALL.into_iter().find(|k| k.id() == kind_id).ok_or_else(|| invalid(command_id, "unknown behavior kind"))?;
+        let mut behavior = default_behavior(kind);
+        // A second behaviour of the same kind gets a free id.
+        let base = behavior.id.clone();
+        let mut n = 2;
+        while puppet.behaviors.iter().any(|b| b.id == behavior.id) {
+            behavior.id = format!("{base}-{n}");
+            n += 1;
+        }
+        let id = behavior.id.clone();
+        puppet.behaviors.push(behavior);
+        let mut result = self.commit_document(document);
+        result["behavior"] = serde_json::json!(id);
+        Ok(result)
     }
 
     fn push_undo(&mut self) {
@@ -468,9 +565,19 @@ impl Session {
 }
 
 fn find_behavior_mut<'a>(document: &'a mut Document, command: &str, args: &serde_json::Value) -> Result<&'a mut Behavior, EngineError> {
-    let not_found = |what: String| EngineError::NotFound { command: command.to_owned(), what };
     let behavior_id =
         args.get("behavior").and_then(serde_json::Value::as_str).ok_or_else(|| invalid(command, "expected a behavior id in \"behavior\""))?;
+    let puppet = find_puppet_mut(document, command, args)?;
+    puppet
+        .behaviors
+        .iter_mut()
+        .find(|b| b.id == behavior_id)
+        .ok_or_else(|| EngineError::NotFound { command: command.to_owned(), what: format!("behavior \"{behavior_id}\"") })
+}
+
+/// The puppet named by `"puppet"`, or the active scene's first puppet.
+fn find_puppet_mut<'a>(document: &'a mut Document, command: &str, args: &serde_json::Value) -> Result<&'a mut Puppet, EngineError> {
+    let not_found = |what: String| EngineError::NotFound { command: command.to_owned(), what };
     let puppet_id = match args.get("puppet") {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => Some(value.as_str().ok_or_else(|| invalid(command, "\"puppet\" must be a puppet id"))?),
@@ -481,7 +588,7 @@ fn find_behavior_mut<'a>(document: &'a mut Document, command: &str, args: &serde
         Some(id) => scene.puppets.iter_mut().find(|p| p.id == id).ok_or_else(|| not_found(format!("puppet \"{id}\"")))?,
         None => scene.puppets.first_mut().ok_or_else(|| not_found("a puppet in the active scene".to_owned()))?,
     };
-    puppet.behaviors.iter_mut().find(|b| b.id == behavior_id).ok_or_else(|| not_found(format!("behavior \"{behavior_id}\"")))
+    Ok(puppet)
 }
 
 fn bool_arg(command: &str, args: &serde_json::Value, key: &str) -> Result<bool, EngineError> {
@@ -598,6 +705,59 @@ mod tests {
         for junk in [serde_json::json!({ "fps": 0 }), serde_json::json!({ "fps": "fast" }), serde_json::json!({})] {
             let before = session.document.clone();
             assert!(session.execute("scene.set_fps", &junk).is_err(), "{junk}");
+            assert_eq!(session.document, before);
+        }
+    }
+
+    #[test]
+    fn each_row_menu_edit_is_one_undo_step() {
+        let edits = [
+            ("behavior.rename", serde_json::json!({ "behavior": "walk", "name": "Stroll" })),
+            ("behavior.set_hidden", serde_json::json!({ "behavior": "walk", "hidden": true })),
+            ("behavior.set_default_armed", serde_json::json!({ "behavior": "walk", "input": "arrow-keys", "armed": true })),
+            ("behavior.remove", serde_json::json!({ "behavior": "walk" })),
+            ("behavior.add", serde_json::json!({ "kind": "walk" })),
+            ("behavior.remove_all", serde_json::json!({})),
+        ];
+        for (command, args) in edits {
+            let mut session = Session::default();
+            let before = session.document.clone();
+            session.execute(command, &args).unwrap();
+            assert_ne!(session.document, before, "{command} {args}");
+            session.execute("edit.undo", &serde_json::json!({})).unwrap();
+            assert_eq!(session.document, before, "undo {command} {args}");
+        }
+    }
+
+    #[test]
+    fn resetting_a_changed_parameter_is_undoable_and_resetting_an_unchanged_one_records_nothing() {
+        let mut session = Session::default();
+        let original = session.document.clone();
+        session.execute("behavior.set_param", &serde_json::json!({ "behavior": "walk", "param": "stride", "value": 5 })).unwrap();
+        let changed = session.document.clone();
+        session.execute("behavior.reset_param", &serde_json::json!({ "behavior": "walk", "param": "stride" })).unwrap();
+        assert_eq!(session.document, original, "reset restores the default");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.document, changed, "the reset is one undo step");
+        session.execute("behavior.reset_param", &serde_json::json!({ "behavior": "walk", "param": "stride" })).unwrap();
+        let result = session.execute("behavior.reset_param", &serde_json::json!({ "behavior": "walk", "param": "stride" })).unwrap();
+        assert_eq!(result["changed"], false);
+    }
+
+    #[test]
+    fn adding_a_kind_twice_gives_each_its_own_id_and_bad_row_menu_input_is_refused() {
+        let mut session = Session::default();
+        let first = session.execute("behavior.add", &serde_json::json!({ "kind": "walk" })).unwrap();
+        let second = session.execute("behavior.add", &serde_json::json!({ "kind": "walk" })).unwrap();
+        assert_ne!(first["behavior"], second["behavior"]);
+        for (command, args) in [
+            ("behavior.add", serde_json::json!({ "kind": "no-such-kind" })),
+            ("behavior.rename", serde_json::json!({ "behavior": "walk", "name": "   " })),
+            ("behavior.set_default_armed", serde_json::json!({ "behavior": "walk", "input": "no-such-input", "armed": true })),
+            ("behavior.reset_param", serde_json::json!({ "behavior": "walk", "param": "body" })),
+        ] {
+            let before = session.document.clone();
+            assert!(session.execute(command, &args).is_err(), "{command} {args}");
             assert_eq!(session.document, before);
         }
     }
