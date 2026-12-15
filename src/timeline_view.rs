@@ -147,6 +147,24 @@ pub fn minor_step(major: u64) -> Option<u64> {
     [5, 2].into_iter().find(|d| major >= *d && major % d == 0).map(|d| major / d)
 }
 
+/// Zoom slider position in `[0, 1]` to a scale between `fit` and `max` pixels
+/// per frame. The curve is exponential, so a short drag from fit reaches frame level.
+#[must_use]
+pub fn slider_to_scale(position: f32, fit: f32, max: f32) -> f32 {
+    let (fit, max) = (fit.max(MIN_PX_PER_FRAME), max.max(fit));
+    fit * (max / fit).powf(position.clamp(0.0, 1.0))
+}
+
+/// The slider position showing `scale`; the inverse of [`slider_to_scale`].
+#[must_use]
+pub fn scale_to_slider(scale: f32, fit: f32, max: f32) -> f32 {
+    let (fit, max) = (fit.max(MIN_PX_PER_FRAME), max.max(fit));
+    if max <= fit { 0.0 } else { ((scale.max(fit) / fit).ln() / (max / fit).ln()).clamp(0.0, 1.0) }
+}
+
+/// Scene-panel zoom levels: doubling from 1/64 (about 1.6%) to 64 (6400%).
+pub const SCENE_ZOOM_LADDER: [f32; 13] = [1.0 / 64.0, 1.0 / 32.0, 1.0 / 16.0, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+
 /// Frames to show: the scene and some room past its end, where the lanes are
 /// drawn darker, so the end of the scene is visible.
 #[must_use]
@@ -296,5 +314,21 @@ mod tests {
         assert_eq!(segments.last().map(|s| s.end), Some(take.end_frame), "the last shape is held to the take's end");
         assert!(segments.windows(2).all(|w| w[0].end == w[1].start), "no gaps or overlaps between segments");
         assert!(segments.iter().all(|s| s.viseme != Viseme::Ee), "a key after the take's end is dropped");
+    }
+
+    #[test]
+    fn the_zoom_slider_runs_from_fit_to_the_limit_and_back() {
+        let (fit, max) = (0.8_f32, MAX_PX_PER_FRAME);
+        assert!((slider_to_scale(0.0, fit, max) - fit).abs() < 1e-4);
+        assert!((slider_to_scale(1.0, fit, max) - max).abs() < 1e-3);
+        let mut last = 0.0;
+        for step in 0..=20 {
+            let t = step as f32 / 20.0;
+            let scale = slider_to_scale(t, fit, max);
+            assert!(scale >= last, "monotonic");
+            last = scale;
+            assert!((scale_to_slider(scale, fit, max) - t).abs() < 1e-3, "round trip at {t}");
+        }
+        assert!(slider_to_scale(0.5, fit, max) < (fit + max) / 2.0, "non-linear: half way is well below the middle scale");
     }
 }

@@ -48,6 +48,12 @@ pub const TIMELINE_LABEL_PADDING: f32 = 5.0;
 pub const TIMELINE_PLAYHEAD_HEAD: f32 = 10.0;
 /// Zoom factor of one zoom-in/zoom-out key press.
 pub const TIMELINE_ZOOM_STEP: f32 = 1.5;
+pub const TIMELINE_ZOOM_STRIP_WIDTH: f32 = 200.0;
+pub const TIMELINE_ZOOM_STRIP_HEIGHT: f32 = 22.0;
+/// From this many pixels per frame, frames get stripes and the current one a column.
+pub const TIMELINE_FRAME_STRIPE_MIN_PX: f32 = 8.0;
+pub const TIMELINE_FRAME_STRIPE: Color32 = Color32::from_rgba_premultiplied(0x10, 0x10, 0x10, 0x10);
+pub const TIMELINE_CURRENT_FRAME: Color32 = Color32::from_rgba_premultiplied(0x0D, 0x22, 0x3C, 0x40);
 pub const TIMELINE_MINOR_TICK_LENGTH: f32 = 3.0;
 /// Minor ticks closer than this are left out.
 pub const TIMELINE_MIN_TICK_SPACING: f32 = 6.0;

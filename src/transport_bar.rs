@@ -8,6 +8,7 @@ use puppetcraft_engine::transport::{MAX_SPEED, MIN_SPEED, Timecode};
 
 use crate::shortcuts::{self, Action};
 use crate::theme;
+use crate::timeline_view::SCENE_ZOOM_LADDER;
 
 /// User-facing text of the transport bar. The app has no translation system
 /// yet; keeping the strings here lets one be added without hunting for them.
@@ -41,7 +42,15 @@ pub struct BarEvents {
 }
 
 /// Draws the transport bar and runs its transport commands.
-pub fn draw(ui: &mut egui::Ui, session: &mut Session, recording: bool, status_message: &mut Option<String>) -> BarEvents {
+/// `scene_zoom` is the scene panel's zoom (`None` = fit); `fit_scale` is what fit currently shows.
+pub fn draw(
+    ui: &mut egui::Ui,
+    session: &mut Session,
+    recording: bool,
+    status_message: &mut Option<String>,
+    scene_zoom: &mut Option<f32>,
+    fit_scale: f32,
+) -> BarEvents {
     let mut events = BarEvents::default();
     let scene = session.document.scenes.get(session.document.active_scene).map(|scene| scene.fps);
     let transport = session.transport().clone();
@@ -108,7 +117,18 @@ pub fn draw(ui: &mut egui::Ui, session: &mut Session, recording: bool, status_me
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("(70%) ▾").color(theme::ACCENT_BLUE_TEXT).size(11.5));
+                // Fit shows its current percentage in parentheses; a ladder level shows plainly.
+                let shown = scene_zoom.map_or_else(|| format!("({:.0}%)", fit_scale * 100.0), |z| format!("{:.1}%", z * 100.0));
+                egui::ComboBox::from_id_salt("scene_zoom").selected_text(RichText::new(shown).color(theme::ACCENT_BLUE_TEXT)).show_ui(ui, |ui| {
+                    if ui.selectable_label(scene_zoom.is_none(), "Fit").clicked() {
+                        *scene_zoom = None;
+                    }
+                    for level in SCENE_ZOOM_LADDER {
+                        if ui.selectable_label(*scene_zoom == Some(level), format!("{:.1}%", level * 100.0)).clicked() {
+                            *scene_zoom = Some(level);
+                        }
+                    }
+                });
                 ui.label(RichText::new("↺  ▦  📷  ◈").color(theme::TEXT_MUTED).size(12.0));
             });
         });

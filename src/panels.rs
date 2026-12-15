@@ -13,6 +13,7 @@ use puppetcraft_rig::{
 };
 
 use crate::selection_properties;
+use crate::shortcuts::{self, Action};
 use crate::theme;
 use crate::timeline_view::{self, TimeAxis, ZoomRequest, text as timeline_text, visible_frames};
 use crate::transport_bar;
@@ -45,6 +46,10 @@ pub struct PanelState {
     pub timeline_view: Option<(f32, f64)>,
     /// A zoom asked for by a shortcut, applied when the timeline next draws.
     pub timeline_zoom_request: Option<ZoomRequest>,
+    /// Scene panel zoom; `None` fits the scene to the panel.
+    pub scene_zoom: Option<f32>,
+    /// The scale "fit" used last frame, shown as "(NN%)".
+    pub scene_fit_scale: f32,
     pub selected_project_row: usize,
     pub controls_sub_tab: ControlsSubTab,
     pub active_rig_tool: RigTool,
@@ -81,6 +86,8 @@ impl Default for PanelState {
             timeline_search: String::new(),
             timeline_view: None,
             timeline_zoom_request: None,
+            scene_zoom: None,
+            scene_fit_scale: 1.0,
             selected_project_row: 2,
             controls_sub_tab: ControlsSubTab::Perform,
             active_rig_tool: RigTool::Select,
@@ -562,7 +569,14 @@ impl StudioTabViewer<'_> {
 
     fn draw_scene_panel(&mut self, ui: &mut egui::Ui) {
         egui::TopBottomPanel::bottom("scene_transport").exact_height(theme::TRANSPORT_BAR_HEIGHT).show_inside(ui, |ui| {
-            let events = transport_bar::draw(ui, self.session, self.state.recording, &mut self.state.status_message);
+            let events = transport_bar::draw(
+                ui,
+                self.session,
+                self.state.recording,
+                &mut self.state.status_message,
+                &mut self.state.scene_zoom,
+                self.state.scene_fit_scale,
+            );
             if events.stop_clicked && self.state.recording {
                 self.finish_recording_take();
             }
@@ -589,6 +603,18 @@ impl StudioTabViewer<'_> {
             if stage_h > avail.height() - 16.0 {
                 stage_h = (avail.height() - 16.0).max(90.0);
                 stage_w = stage_h * aspect;
+            }
+            // Fit fills the panel; a picked zoom level draws the scene at that scale of its size.
+            let scene_size = self
+                .session
+                .document
+                .scenes
+                .get(self.session.document.active_scene)
+                .map_or(Vec2::new(1280.0, 720.0), |s| Vec2::new(s.width.max(1) as f32, s.height.max(1) as f32));
+            self.state.scene_fit_scale = stage_w / scene_size.x;
+            if let Some(zoom) = self.state.scene_zoom {
+                stage_w = scene_size.x * zoom;
+                stage_h = scene_size.y * zoom;
             }
             let stage_rect = Rect::from_center_size(avail.center(), Vec2::new(stage_w, stage_h));
             let walk_pose = sample_walk_cycle(self.state.walk_time, self.state.walk_dir, WalkParams::default());
@@ -794,6 +820,31 @@ impl StudioTabViewer<'_> {
             if view_changed {
                 self.state.timeline_view = Some((axis.px_per_frame, f64::from((lane_left - axis.origin_x) / axis.px_per_frame)));
             }
+            // Zoom strip along the bottom: fit button, small icon, non-linear slider, large icon.
+            let fit_scale = timeline_view::fit_scene(lane_left, lane_width, duration).px_per_frame;
+            let strip = Rect::from_min_max(
+                Pos2::new(rect.max.x - theme::TIMELINE_ZOOM_STRIP_WIDTH, rect.max.y - theme::TIMELINE_ZOOM_STRIP_HEIGHT),
+                rect.max,
+            );
+            let mut slider = timeline_view::scale_to_slider(axis.px_per_frame, fit_scale, timeline_view::MAX_PX_PER_FRAME);
+            let mut strip_ui = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let fit_tip = shortcuts::with_shortcut(ui.ctx(), "Zoom to Fit Scene", Action::TimelineZoomFit);
+            if strip_ui.small_button("⇔").on_hover_text(fit_tip).clicked() {
+                axis = timeline_view::fit_scene(lane_left, lane_width, duration);
+                view_changed = true;
+            }
+            strip_ui.label(egui::RichText::new("▴").color(theme::TEXT_MUTED).size(9.0));
+            let zoom_slider = strip_ui.add(egui::Slider::new(&mut slider, 0.0..=1.0).show_value(false)).on_hover_text("Timeline Zoom");
+            strip_ui.label(egui::RichText::new("▲").color(theme::TEXT_MUTED).size(13.0));
+            if zoom_slider.changed() {
+                let scale = timeline_view::slider_to_scale(slider, fit_scale, timeline_view::MAX_PX_PER_FRAME);
+                axis = timeline_view::zoom_anchored(&axis, playhead as f64, scale / axis.px_per_frame);
+                view_changed = true;
+            }
+            axis.origin_x = axis.origin_x.min(lane_left);
+            if view_changed {
+                self.state.timeline_view = Some((axis.px_per_frame, f64::from((lane_left - axis.origin_x) / axis.px_per_frame)));
+            }
             let scene_end_x = axis.x_of(duration as f64);
             let first_visible_frame = axis.frame_at(lane_left);
 
@@ -987,6 +1038,20 @@ impl StudioTabViewer<'_> {
             // A click on empty lane space selects nothing.
             if !any_bar_hovered && ui.rect_contains_pointer(lanes) && ui.input(|i| i.pointer.primary_clicked()) {
                 commands.push(("selection.clear", serde_json::json!({})));
+            }
+
+            // At frame level: one stripe per frame and the current frame's column highlighted.
+            if axis.px_per_frame >= theme::TIMELINE_FRAME_STRIPE_MIN_PX {
+                let mut frame = first_visible_frame;
+                while axis.x_of(frame as f64) <= rect.max.x {
+                    if frame % 2 == 1 {
+                        let column = Rect::from_x_y_ranges(axis.x_of(frame as f64)..=axis.x_of(frame as f64 + 1.0), lanes.y_range());
+                        painter.rect_filled(column, CornerRadius::ZERO, theme::TIMELINE_FRAME_STRIPE);
+                    }
+                    frame += 1;
+                }
+                let current = Rect::from_x_y_ranges(axis.x_of(playhead as f64)..=axis.x_of(playhead as f64 + 1.0), lanes.y_range());
+                painter.rect_filled(current, CornerRadius::ZERO, theme::TIMELINE_CURRENT_FRAME);
             }
 
             // Playhead: a line over rulers and lanes, with a pentagon head on the rulers.
