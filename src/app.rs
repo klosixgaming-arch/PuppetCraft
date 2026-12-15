@@ -7,6 +7,7 @@ use puppetcraft_rig::Puppet;
 
 use crate::home::{self, HomeAction};
 use crate::menu::{self, MenuAction, MenuSettings};
+use crate::number_field::{NumberSpec, ScrubState, number_field};
 use crate::panels::{PanelState, StudioTabViewer};
 use crate::theme;
 use crate::workspace::{WorkspaceKind, WorkspaceManager};
@@ -58,6 +59,7 @@ pub struct PuppetCraftApp {
     ui_scale: f32,
     show_about: bool,
     theme_applied: bool,
+    preference_numbers: ScrubState,
 }
 
 impl Default for PuppetCraftApp {
@@ -76,6 +78,7 @@ impl Default for PuppetCraftApp {
             ui_scale: 1.0,
             show_about: false,
             theme_applied: false,
+            preference_numbers: ScrubState::default(),
         }
     }
 }
@@ -466,10 +469,15 @@ impl eframe::App for PuppetCraftApp {
                         ctx.set_zoom_factor(self.ui_scale);
                     }
                 });
-                if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
+                if let Some(fps) = self.session.document.scenes.get(self.session.document.active_scene).map(|scene| scene.fps) {
                     ui.horizontal(|ui| {
-                        ui.label("Scene Frame Rate (FPS):");
-                        ui.add(egui::DragValue::new(&mut scene.fps).range(12.0..=60.0).speed(1.0));
+                        let label = ui.label("Scene Frame Rate (FPS):");
+                        let spec = NumberSpec { min: 12.0, max: 60.0, suffix: "" };
+                        if let Some(new) = number_field(ui, &mut self.preference_numbers, "scene-fps", fps, &spec, true, label.id) {
+                            if let Err(err) = self.session.execute("scene.set_fps", &serde_json::json!({ "fps": new })) {
+                                self.panel_state.status_message = Some(err.to_string());
+                            }
+                        }
                     });
                 }
                 ui.checkbox(&mut self.menu_settings.snap_to_frames, "Snap Timeline to Frames");

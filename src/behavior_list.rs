@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke, WidgetInfo, WidgetTyp
 use puppetcraft_rig::Puppet;
 use puppetcraft_rig::behavior::{ArmState, Behavior, BehaviorParam, ParamValue};
 
+use crate::number_field::{NumberSpec, ScrubState, number_field};
 use crate::theme;
 
 /// User-facing text of the behaviour list. The app has no translation system
@@ -40,9 +41,8 @@ mod text {
 #[derive(Debug, Default)]
 pub struct BehaviorListState {
     expanded: BTreeSet<String>,
-    /// A number being dragged, by parameter key. It is sent as one command when
-    /// the drag ends, so one drag is one undo step.
-    dragging: Option<(String, f32)>,
+    /// Number fields: a drag is sent as one command when it ends, so one drag is one undo step.
+    numbers: ScrubState,
 }
 
 /// An edit the list asks for: an engine command id and its arguments.
@@ -189,14 +189,14 @@ fn draw_params(ui: &mut egui::Ui, row: &Row<'_>, params: &[BehaviorParam], state
                     }
                     ParamValue::Number { value, unit, min, max } => {
                         let spec = NumberSpec { min: *min, max: *max, suffix: unit.suffix() };
-                        if let Some(committed) = number_field(ui, enabled, &spec, *value, &key, state, label.id) {
+                        if let Some(committed) = number_field(ui, &mut state.numbers, &key, *value, &spec, enabled, label.id) {
                             outcome.edits.push(set(serde_json::json!(committed)));
                         }
                     }
                     ParamValue::Angle(degrees) => {
                         let spec = NumberSpec { min: -180.0, max: 180.0, suffix: "°" };
-                        let committed = number_field(ui, enabled, &spec, *degrees, &key, state, label.id);
-                        angle_dial(ui, shown_value(state, &key, *degrees), enabled);
+                        let committed = number_field(ui, &mut state.numbers, &key, *degrees, &spec, enabled, label.id);
+                        angle_dial(ui, state.numbers.shown(&key, *degrees), enabled);
                         if let Some(committed) = committed {
                             outcome.edits.push(set(serde_json::json!(committed)));
                         }
@@ -219,50 +219,6 @@ fn draw_params(ui: &mut egui::Ui, row: &Row<'_>, params: &[BehaviorParam], state
             });
         });
     }
-}
-
-struct NumberSpec {
-    min: f32,
-    max: f32,
-    suffix: &'static str,
-}
-
-/// The value to show: the one being dragged, if this field is being dragged.
-fn shown_value(state: &BehaviorListState, key: &str, value: f32) -> f32 {
-    state.dragging.as_ref().filter(|(k, _)| k == key).map_or(value, |(_, v)| *v)
-}
-
-/// A number field that sends one edit when a drag ends, and one per typed or
-/// keyboard change. Returns the value to send, if any.
-fn number_field(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    spec: &NumberSpec,
-    value: f32,
-    key: &str,
-    state: &mut BehaviorListState,
-    label: egui::Id,
-) -> Option<f32> {
-    let mut shown = shown_value(state, key, value);
-    let drag_speed = f64::from((spec.max - spec.min).abs() / 200.0).max(0.01);
-    let field = egui::DragValue::new(&mut shown).range(spec.min..=spec.max).suffix(spec.suffix).speed(drag_speed).update_while_editing(false);
-    let response = ui.add_enabled(enabled, field).labelled_by(label);
-    let mut commit = None;
-    if response.dragged() {
-        if response.changed() {
-            state.dragging = Some((key.to_owned(), shown));
-        }
-    } else if response.changed() {
-        commit = Some(shown);
-    }
-    if response.drag_stopped() {
-        if let Some((dragged_key, dragged_value)) = state.dragging.take() {
-            if dragged_key == key {
-                commit = Some(dragged_value);
-            }
-        }
-    }
-    commit
 }
 
 fn toggle(set: &mut BTreeSet<String>, key: String) {

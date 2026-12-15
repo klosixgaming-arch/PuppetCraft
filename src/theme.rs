@@ -16,6 +16,8 @@ pub const BORDER_PILL: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8C, 0x8C, 0x8C);
 pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x5A, 0x5A, 0x5A);
+/// Numbers the user can drag or type.
+pub const EDITABLE_NUMBER: Color32 = ACCENT_BLUE_TEXT;
 
 /// Behaviour list in the Properties panel.
 pub const FONT_SIZE_BEHAVIOR: f32 = 11.5;

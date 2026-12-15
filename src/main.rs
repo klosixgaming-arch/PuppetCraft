@@ -2,6 +2,7 @@ mod app;
 mod behavior_list;
 mod home;
 mod menu;
+mod number_field;
 mod panels;
 mod theme;
 mod workspace;
