@@ -29,6 +29,8 @@ pub const TAKE_TEAL: Color32 = Color32::from_rgb(0x2E, 0x7A, 0x7B);
 pub const LAYER_TREE_INDENT: f32 = 14.0;
 /// Width of a layer row's eye cell, kept when a swap-set member has no eye.
 pub const LAYER_TREE_EYE_CELL: f32 = 20.0;
+pub const RIG_ISSUES_HEIGHT: f32 = 110.0;
+pub const WARNING: Color32 = Color32::from_rgb(0xE8, 0xB8, 0x38);
 /// Pills by the selected layer on the rig canvas: tags (warm) and swap set (accent).
 pub const CANVAS_PILL_HEIGHT: f32 = 16.0;
 pub const CANVAS_PILL_RADIUS: u8 = 8;

@@ -1,6 +1,7 @@
 pub mod deform;
 pub mod ik;
 pub mod import;
+pub mod issues;
 pub mod physics;
 pub mod pick;
 pub mod tree;

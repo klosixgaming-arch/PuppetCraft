@@ -8,6 +8,7 @@ use puppetcraft_engine::Session;
 use puppetcraft_engine::selection::Selection;
 use puppetcraft_geom::Vec2 as GeomVec2;
 use puppetcraft_lipsync::Viseme;
+use puppetcraft_rig::issues as rig_issues;
 use puppetcraft_rig::pick;
 use puppetcraft_rig::tree as rig_tree;
 use puppetcraft_rig::{
@@ -62,6 +63,10 @@ pub struct PanelState {
     pub rig_reveal_selection: bool,
     /// Layer row to give keyboard focus on the next draw.
     pub rig_focus_layer: Option<String>,
+    /// The rigging-issues drawer under the rig canvas is open.
+    pub rig_issues_open: bool,
+    /// Issues dismissed this session, by their text.
+    pub rig_dismissed_issues: BTreeSet<String>,
     /// Size of the rig canvas panel last frame, so the zoom menu can keep the view centre.
     pub rig_canvas_size: GeomVec2,
     pub layer_textures: HashMap<String, TextureHandle>,
@@ -101,6 +106,8 @@ impl Default for PanelState {
             rig_collapsed: BTreeSet::new(),
             rig_reveal_selection: false,
             rig_focus_layer: None,
+            rig_issues_open: false,
+            rig_dismissed_issues: BTreeSet::new(),
             rig_canvas_size: GeomVec2::new(1.0, 1.0),
             layer_textures: HashMap::new(),
             track_behaviors: vec![
@@ -502,10 +509,42 @@ impl StudioTabViewer<'_> {
 
         let canvas_size = puppet.as_ref().and_then(|p| p.canvas_size).unwrap_or(GeomVec2::new(DEFAULT_CANVAS, DEFAULT_CANVAS));
 
+        let issues: Vec<rig_issues::Issue> = puppet
+            .as_ref()
+            .map(rig_issues::rigging_issues)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|issue| !self.state.rig_dismissed_issues.contains(&issue.text))
+            .collect();
+        let issue_count = issues.len();
+
         egui::TopBottomPanel::bottom("rig_toolbar").exact_height(30.0).show_inside(ui, |ui| {
             egui::Frame::NONE.fill(theme::BG_HEADER).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("▲  ○  ◉").color(theme::TEXT_MUTED).size(12.0));
+                    // Left cluster: issues drawer chevron, issues warning, mesh and outline toggles.
+                    let open = self.state.rig_issues_open;
+                    let chevron =
+                        ui.small_button(if open { "⏷" } else { "⏶" }).on_hover_text(if open { "Hide Rigging Issues" } else { "Show Rigging Issues" });
+                    ui.ctx().accesskit_node_builder(chevron.id, |node| node.set_expanded(open));
+                    if chevron.clicked() {
+                        self.state.rig_issues_open = !open;
+                    }
+                    let warning_color = if issue_count > 0 { theme::WARNING } else { theme::TEXT_MUTED };
+                    let warning_tip = format!("Rigging issues: {issue_count}");
+                    if ui.small_button(egui::RichText::new("⚠").color(warning_color)).on_hover_text(warning_tip).clicked() {
+                        self.state.rig_issues_open = true;
+                    }
+                    if ui.small_button(egui::RichText::new("▦").color(theme::TEXT_MUTED)).on_hover_text("Show Mesh (not implemented yet)").clicked()
+                    {
+                        self.state.status_message = Some("Showing the mesh on the rig canvas is not implemented yet.".to_owned());
+                    }
+                    if ui
+                        .small_button(egui::RichText::new("◌").color(theme::TEXT_MUTED))
+                        .on_hover_text("Show Mesh Outline and Automatic Handles (not implemented yet)")
+                        .clicked()
+                    {
+                        self.state.status_message = Some("Showing the mesh outline is not implemented yet.".to_owned());
+                    }
                     ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                         ui.horizontal(|ui| {
                             for tool in RigTool::ALL {
@@ -550,6 +589,54 @@ impl StudioTabViewer<'_> {
                 });
             });
         });
+
+        if self.state.rig_issues_open {
+            egui::TopBottomPanel::bottom("rig_issues").resizable(true).default_height(theme::RIG_ISSUES_HEIGHT).show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Rigging Issues").color(theme::TEXT_PRIMARY).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").on_hover_text("Close").clicked() {
+                            self.state.rig_issues_open = false;
+                        }
+                        ui.menu_button("…", |ui| {
+                            if ui.add_enabled(!self.state.rig_dismissed_issues.is_empty(), egui::Button::new("Show Dismissed Issues")).clicked() {
+                                self.state.rig_dismissed_issues.clear();
+                                ui.close_menu();
+                            }
+                        });
+                    });
+                });
+                ui.separator();
+                if issues.is_empty() {
+                    ui.label(egui::RichText::new("No rigging issues.").color(theme::TEXT_MUTED));
+                }
+                egui::Grid::new("rig_issue_rows").num_columns(3).striped(false).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Area").color(theme::TEXT_MUTED));
+                    ui.label(egui::RichText::new("Issue").color(theme::TEXT_MUTED));
+                    ui.end_row();
+                    for issue in &issues {
+                        // The area is a link: it selects that layer (or clears the selection for the whole puppet).
+                        if ui.link(egui::RichText::new(&issue.area).color(theme::ACCENT_BLUE_TEXT)).clicked() {
+                            match &issue.layer {
+                                Some(id) => {
+                                    commands.push(("selection.select_layer", serde_json::json!({ "layer": id })));
+                                    self.state.rig_reveal_selection = true;
+                                }
+                                None => commands.push(("selection.clear", serde_json::json!({}))),
+                            }
+                        }
+                        let text = ui.label(&issue.text);
+                        // Dismiss appears while the row is hovered (or keyboard-focused).
+                        let row_hovered = text.hovered() || ui.rect_contains_pointer(text.rect.expand2(egui::vec2(200.0, 2.0)));
+                        let dismiss = ui.add_visible(row_hovered, egui::Button::new("✕").small()).on_hover_text("Dismiss this issue");
+                        if dismiss.clicked() {
+                            self.state.rig_dismissed_issues.insert(issue.text.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+        }
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG_APP)).show_inside(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
