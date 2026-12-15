@@ -605,7 +605,7 @@ impl StudioTabViewer<'_> {
             let motion = StageMotion::of(self.session.document.scenes.get(self.session.document.active_scene).and_then(|s| s.puppets.first()));
             let walk_dir = if motion.walk.is_some() { self.state.walk_dir } else { 0.0 };
             let walk_params = motion.walk.unwrap_or_default();
-            let walk_pose = sample_walk_cycle(self.state.walk_time, walk_dir, walk_params);
+            let walk_pose = sample_walk_cycle(self.state.walk_time + motion.walk_phase, walk_dir, walk_params);
             let puppet_center =
                 Pos2::new(stage_rect.center().x + stage_w * 0.06 + self.state.walk_x, stage_rect.center().y + stage_h * 0.04 + walk_pose.body_bob_y);
             let puppet_scale = stage_h * 0.36;
@@ -656,7 +656,7 @@ impl StudioTabViewer<'_> {
                             stretchiness: motion.drag_stretch.unwrap_or(0.0),
                             time_sec,
                             walk_dir,
-                            walk_time: self.state.walk_time,
+                            walk_time: self.state.walk_time + motion.walk_phase,
                             walk: walk_params,
                             breathing: motion.breathing,
                         },
@@ -1006,6 +1006,8 @@ impl StudioTabViewer<'_> {
 struct StageMotion {
     drag_stretch: Option<f32>,
     walk: Option<WalkParams>,
+    /// Seconds the walk cycle is shifted by its Step Phase.
+    walk_phase: f32,
     breathing: Option<BreathingParams>,
 }
 
@@ -1015,6 +1017,7 @@ impl StageMotion {
         Self {
             drag_stretch: find(BehaviorKind::HandDrag).map(behavior::drag_stretch),
             walk: find(BehaviorKind::Walk).map(behavior::walk_params),
+            walk_phase: find(BehaviorKind::Walk).map_or(0.0, behavior::walk_phase_seconds),
             breathing: find(BehaviorKind::Breathing).map(behavior::breathing_params),
         }
     }

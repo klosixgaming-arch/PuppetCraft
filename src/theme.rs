@@ -28,6 +28,7 @@ pub const ARM_RING_WIDTH: f32 = 1.5;
 pub const ARM_NO_INPUT_RADIUS: f32 = 1.5;
 pub const DIAL_STROKE_WIDTH: f32 = 1.5;
 pub const FOCUS_CORNER_RADIUS: f32 = 2.0;
+pub const BEHAVIOR_RENAME_WIDTH: f32 = 140.0;
 
 pub const ACCENT_BLUE: Color32 = Color32::from_rgb(0x26, 0x80, 0xEB);
 pub const ACCENT_BLUE_TEXT: Color32 = Color32::from_rgb(0x4B, 0x9C, 0xFF);

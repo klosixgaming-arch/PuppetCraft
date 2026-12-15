@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, WidgetInfo, WidgetType};
 use puppetcraft_rig::Puppet;
-use puppetcraft_rig::behavior::{ArmState, Behavior, BehaviorParam, ParamValue};
+use puppetcraft_rig::behavior::{ArmState, Behavior, BehaviorKind, BehaviorParam, ParamValue, handle_matches};
 
 use crate::number_field::{NumberSpec, ScrubState, number_field};
 use crate::theme;
@@ -18,7 +18,20 @@ use crate::theme;
 mod text {
     pub const NO_BEHAVIORS: &str = "This puppet has no behaviors.";
     pub const ROW_MENU: &str = "Behavior menu";
-    pub const ROW_MENU_NOT_IMPLEMENTED: &str = "The behavior menu is not implemented yet.";
+    pub const COPY: &str = "Copy Behavior";
+    pub const COPY_NOT_IMPLEMENTED: &str = "Copying behaviors is not implemented yet.";
+    pub const REMOVE: &str = "Remove Behavior";
+    pub const RENAME: &str = "Rename...";
+    pub const HIDE_IN_RECORD: &str = "Hide in Record List";
+    pub const DEFAULT_ARMING: &str = "Default Arming";
+    pub const ADD: &str = "Add Behavior";
+    pub const REMOVE_ALL: &str = "Remove All Behaviors";
+    pub const HANDLES: &str = "Handles";
+    pub const MISSING: &str = "missing";
+
+    pub fn reset(label: &str) -> String {
+        format!("Reset {label} to the behavior's default")
+    }
 
     pub fn enabled(name: &str) -> String {
         format!("{name} on")
@@ -43,6 +56,8 @@ pub struct BehaviorListState {
     expanded: BTreeSet<String>,
     /// Number fields: a drag is sent as one command when it ends, so one drag is one undo step.
     numbers: ScrubState,
+    /// The behaviour being renamed in place, and the text typed so far.
+    renaming: Option<(String, String)>,
 }
 
 /// An edit the list asks for: an engine command id and its arguments.
@@ -77,15 +92,19 @@ impl Row<'_> {
     }
 }
 
-/// Draws the behaviours of `puppet`. `show_arm` hides the arm column where
-/// recording does not apply (rig mode).
+/// Draws the behaviours of `puppet`. `show_arm` selects the record view
+/// (inputs with arm markers; hidden behaviours left out). Otherwise it is the
+/// rig view: an add menu, changed-from-default markers and handle groups.
 pub fn draw(ui: &mut egui::Ui, puppet: &Puppet, state: &mut BehaviorListState, show_arm: bool) -> Outcome {
     let mut outcome = Outcome::default();
+    if !show_arm {
+        add_menu(ui, puppet, &mut outcome);
+    }
     if puppet.behaviors.is_empty() {
         ui.label(RichText::new(text::NO_BEHAVIORS).color(theme::TEXT_MUTED).size(theme::FONT_SIZE_BEHAVIOR));
         return outcome;
     }
-    for behavior in &puppet.behaviors {
+    for behavior in puppet.behaviors.iter().filter(|b| !(show_arm && b.hidden_in_record)) {
         let row = Row { puppet, behavior };
         draw_behavior(ui, &row, state, show_arm, &mut outcome);
     }
@@ -118,14 +137,29 @@ fn draw_behavior(ui: &mut egui::Ui, row: &Row<'_>, state: &mut BehaviorListState
         }
 
         let name_color = if behavior.enabled { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED };
-        ui.label(RichText::new(&behavior.name).color(name_color).size(theme::FONT_SIZE_BEHAVIOR));
+        match state.renaming.as_mut().filter(|(k, _)| *k == key) {
+            Some((_, typed)) => {
+                let field = ui.add(egui::TextEdit::singleline(typed).desired_width(theme::BEHAVIOR_RENAME_WIDTH));
+                field.request_focus();
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    state.renaming = None;
+                } else if field.lost_focus() {
+                    let name = typed.clone();
+                    state.renaming = None;
+                    outcome.edits.push(Edit { command: "behavior.rename", args: row.args(serde_json::json!({ "name": name })) });
+                }
+            }
+            None => {
+                ui.label(RichText::new(&behavior.name).color(name_color).size(theme::FONT_SIZE_BEHAVIOR));
+            }
+        }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let menu = icon_button(ui, "☰");
-            menu.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text::ROW_MENU));
-            if menu.on_hover_text(text::ROW_MENU_NOT_IMPLEMENTED).clicked() {
-                outcome.status = Some(text::ROW_MENU_NOT_IMPLEMENTED.to_owned());
-            }
+            let menu = ui.menu_button(RichText::new("☰").size(theme::FONT_SIZE_BEHAVIOR).color(theme::TEXT_MUTED), |ui| {
+                row_menu(ui, row, &key, state, outcome);
+            });
+            menu.response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text::ROW_MENU));
+            let _ = menu.response.on_hover_text(text::ROW_MENU);
         });
     });
 
@@ -147,11 +181,15 @@ fn draw_behavior(ui: &mut egui::Ui, row: &Row<'_>, state: &mut BehaviorListState
                 });
             }
         }
-        draw_params(ui, row, &behavior.params, state, outcome);
+        draw_params(ui, row, &behavior.params, state, !show_arm, outcome);
+        if !show_arm {
+            handle_groups(ui, row, &key, state);
+        }
     });
 }
 
-fn draw_params(ui: &mut egui::Ui, row: &Row<'_>, params: &[BehaviorParam], state: &mut BehaviorListState, outcome: &mut Outcome) {
+/// `rig_view` shows the changed-from-default marker: a brighter label and a reset button.
+fn draw_params(ui: &mut egui::Ui, row: &Row<'_>, params: &[BehaviorParam], state: &mut BehaviorListState, rig_view: bool, outcome: &mut Outcome) {
     for param in params {
         let enabled = row.behavior.param_enabled(&param.id);
         let key = format!("{}/{}", row.key(), param.id);
@@ -166,14 +204,29 @@ fn draw_params(ui: &mut egui::Ui, row: &Row<'_>, params: &[BehaviorParam], state
                 ui.label(RichText::new(&param.label).color(label_color).size(theme::FONT_SIZE_BEHAVIOR));
             });
             if expanded {
-                ui.indent(&key, |ui| draw_params(ui, row, children, state, outcome));
+                ui.indent(&key, |ui| draw_params(ui, row, children, state, rig_view, outcome));
             }
             continue;
         }
 
         ui.horizontal(|ui| {
-            let label = ui.label(RichText::new(&param.label).color(label_color).size(theme::FONT_SIZE_BEHAVIOR));
+            let changed = rig_view && param.is_changed();
+            let mut label_text =
+                RichText::new(&param.label).color(if changed && enabled { theme::TEXT_PRIMARY } else { label_color }).size(theme::FONT_SIZE_BEHAVIOR);
+            if changed {
+                label_text = label_text.strong();
+            }
+            let label = ui.label(label_text);
+            let label = if param.help.is_empty() { label } else { label.on_hover_text(format!("{}: {}", param.label, param.help)) };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if changed {
+                    let reset = ui
+                        .add(egui::Button::new(RichText::new("×").size(theme::FONT_SIZE_BEHAVIOR)).frame(false))
+                        .on_hover_text(text::reset(&param.label));
+                    if reset.clicked() {
+                        outcome.edits.push(Edit { command: "behavior.reset_param", args: row.args(serde_json::json!({ "param": param.id })) });
+                    }
+                }
                 // Editable values are drawn in the accent text colour; disabled ones greyed by egui.
                 ui.visuals_mut().override_text_color = Some(if enabled { theme::ACCENT_BLUE_TEXT } else { theme::TEXT_DISABLED });
                 let set = |value: serde_json::Value| Edit {
@@ -219,6 +272,111 @@ fn draw_params(ui: &mut egui::Ui, row: &Row<'_>, params: &[BehaviorParam], state
             });
         });
     }
+}
+
+/// The row menu: copy, remove, rename, hide in the record list, and default arming per input.
+fn row_menu(ui: &mut egui::Ui, row: &Row<'_>, key: &str, state: &mut BehaviorListState, outcome: &mut Outcome) {
+    let behavior = row.behavior;
+    if ui.button(text::COPY).clicked() {
+        outcome.status = Some(text::COPY_NOT_IMPLEMENTED.to_owned());
+        ui.close_menu();
+    }
+    if ui.button(text::REMOVE).clicked() {
+        outcome.edits.push(Edit { command: "behavior.remove", args: row.args(serde_json::json!({})) });
+        ui.close_menu();
+    }
+    if ui.button(text::RENAME).clicked() {
+        state.renaming = Some((key.to_owned(), behavior.name.clone()));
+        ui.close_menu();
+    }
+    let mut hidden = behavior.hidden_in_record;
+    if ui.checkbox(&mut hidden, text::HIDE_IN_RECORD).changed() {
+        outcome.edits.push(Edit { command: "behavior.set_hidden", args: row.args(serde_json::json!({ "hidden": hidden })) });
+        ui.close_menu();
+    }
+    ui.add_enabled_ui(!behavior.inputs.is_empty(), |ui| {
+        ui.menu_button(text::DEFAULT_ARMING, |ui| {
+            for input in &behavior.inputs {
+                let mut armed = input.armed_by_default;
+                if ui.checkbox(&mut armed, &input.name).changed() {
+                    outcome.edits.push(Edit {
+                        command: "behavior.set_default_armed",
+                        args: row.args(serde_json::json!({ "input": input.id, "armed": armed })),
+                    });
+                }
+            }
+        });
+    });
+}
+
+/// The add menu: every behaviour kind, alphabetically, then remove all.
+fn add_menu(ui: &mut egui::Ui, puppet: &Puppet, outcome: &mut Outcome) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let menu = ui.menu_button(RichText::new("+").size(theme::FONT_SIZE_BEHAVIOR), |ui| {
+                for kind in BehaviorKind::ALL {
+                    if ui.button(kind.name()).clicked() {
+                        outcome.edits.push(Edit { command: "behavior.add", args: serde_json::json!({ "puppet": puppet.id, "kind": kind.id() }) });
+                        ui.close_menu();
+                    }
+                }
+                ui.separator();
+                if ui.add_enabled(!puppet.behaviors.is_empty(), egui::Button::new(text::REMOVE_ALL)).clicked() {
+                    outcome.edits.push(Edit { command: "behavior.remove_all", args: serde_json::json!({ "puppet": puppet.id }) });
+                    ui.close_menu();
+                }
+            });
+            menu.response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text::ADD));
+            let _ = menu.response.on_hover_text(text::ADD);
+        });
+    });
+}
+
+/// Rig view: the tags the behaviour looks for, each with how many layers or handles carry it.
+fn handle_groups(ui: &mut egui::Ui, row: &Row<'_>, key: &str, state: &mut BehaviorListState) {
+    if row.behavior.handles.is_empty() {
+        return;
+    }
+    let group_key = format!("{key}/handles");
+    let open = state.expanded.contains(&group_key);
+    ui.horizontal(|ui| {
+        if chevron(ui, open, text::HANDLES).clicked() {
+            toggle(&mut state.expanded, group_key.clone());
+        }
+        ui.label(RichText::new(text::HANDLES).color(theme::TEXT_MUTED).size(theme::FONT_SIZE_BEHAVIOR));
+    });
+    if !open {
+        return;
+    }
+    ui.indent(&group_key, |ui| {
+        for tag in &row.behavior.handles {
+            let matches = handle_matches(&row.puppet.root, *tag);
+            let tag_key = format!("{group_key}/{tag:?}");
+            let tag_open = state.expanded.contains(&tag_key);
+            ui.horizontal(|ui| {
+                if !matches.is_empty() && chevron(ui, tag_open, &format!("{tag:?}")).clicked() {
+                    toggle(&mut state.expanded, tag_key.clone());
+                }
+                ui.label(RichText::new(format!("{tag:?}")).color(theme::TEXT_MUTED).size(theme::FONT_SIZE_BEHAVIOR));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Zero matches is spelled out, not only coloured.
+                    let (count, color) = if matches.is_empty() {
+                        (format!("0 ({})", text::MISSING), theme::RECORD_RED)
+                    } else {
+                        (matches.len().to_string(), theme::TEXT_PRIMARY)
+                    };
+                    ui.label(RichText::new(count).color(color).size(theme::FONT_SIZE_BEHAVIOR));
+                });
+            });
+            if tag_open {
+                ui.indent(&tag_key, |ui| {
+                    for location in &matches {
+                        ui.label(RichText::new(location).color(theme::TEXT_MUTED).size(theme::FONT_SIZE_BEHAVIOR).monospace());
+                    }
+                });
+            }
+        }
+    });
 }
 
 fn toggle(set: &mut BTreeSet<String>, key: String) {
