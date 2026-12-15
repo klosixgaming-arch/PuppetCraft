@@ -562,6 +562,7 @@ impl StudioTabViewer<'_> {
                 Pos2::new(rect.min.x + s.x, rect.min.y + s.y)
             };
             let canvas_rect = Rect::from_min_max(to_screen(GeomVec2::ZERO), to_screen(canvas_size));
+            let mut remove_tag: Option<(String, PartTag)> = None;
             // The transparency checkerboard covers the artwork's canvas only; outside it is the panel colour.
             draw_checkerboard(&painter, canvas_rect.intersect(rect));
             // Pins and the drawn starter puppet use the canvas centre and a scale of its size.
@@ -598,14 +599,48 @@ impl StudioTabViewer<'_> {
                         },
                     );
                 }
-                // A thin rectangle around the selected layer.
-                if let Some(bounds) = selected_layer.as_deref().and_then(|id| find_layer(&p.root, id)).and_then(pick::layer_bounds) {
-                    painter.rect_stroke(
-                        Rect::from_min_max(to_screen(bounds.min), to_screen(bounds.max)),
-                        CornerRadius::ZERO,
-                        Stroke::new(1.0_f32, theme::ACCENT_BLUE),
-                        egui::StrokeKind::Outside,
-                    );
+                // A thin rectangle around the selected layer, with its tags and swap set as pills at its corner.
+                let selected = selected_layer.as_deref().and_then(|id| find_layer(&p.root, id));
+                if let Some((layer, bounds)) = selected.and_then(|layer| pick::layer_bounds(layer).map(|bounds| (layer, bounds))) {
+                    let frame = Rect::from_min_max(to_screen(bounds.min), to_screen(bounds.max));
+                    painter.rect_stroke(frame, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::ACCENT_BLUE), egui::StrokeKind::Outside);
+                    let mut pill_pos = frame.left_top() + egui::vec2(0.0, -theme::CANVAS_PILL_HEIGHT - 2.0);
+                    for tag in &layer.tags {
+                        let text = format!("{tag:?}  ×");
+                        let width = painter.layout_no_wrap(text.clone(), egui::FontId::proportional(10.0), Color32::WHITE).size().x + 12.0;
+                        let pill = Rect::from_min_size(pill_pos, egui::vec2(width, theme::CANVAS_PILL_HEIGHT));
+                        let button = egui::Button::new(egui::RichText::new(text).size(10.0).color(theme::CANVAS_PILL_TEXT))
+                            .fill(theme::CANVAS_TAG_PILL)
+                            .corner_radius(CornerRadius::same(theme::CANVAS_PILL_RADIUS));
+                        if ui.put(pill, button).on_hover_text(format!("Remove the {tag:?} tag")).clicked() {
+                            remove_tag = Some((layer.id.clone(), *tag));
+                        }
+                        pill_pos.x += width + 4.0;
+                    }
+                    if let Some(set) = rig_tree::swap_set_of(&p.swap_sets, &layer.id) {
+                        let pill = Rect::from_min_size(pill_pos, egui::vec2(0.0, theme::CANVAS_PILL_HEIGHT));
+                        let width = painter.layout_no_wrap(set.name.clone(), egui::FontId::proportional(10.0), Color32::WHITE).size().x + 12.0;
+                        ui.put(
+                            Rect::from_min_size(pill.min, egui::vec2(width, theme::CANVAS_PILL_HEIGHT)),
+                            egui::Label::new(
+                                egui::RichText::new(&set.name).size(10.0).color(theme::CANVAS_PILL_TEXT).background_color(theme::CANVAS_SWAP_PILL),
+                            ),
+                        )
+                        .on_hover_text("Swap set this layer belongs to");
+                    }
+                }
+            }
+
+            if let Some((layer_id, tag)) = remove_tag.take() {
+                if let Some(layer) = self
+                    .session
+                    .document
+                    .scenes
+                    .get_mut(self.session.document.active_scene)
+                    .and_then(|s| s.puppets.first_mut())
+                    .and_then(|p| find_layer_mut(&mut p.root, &layer_id))
+                {
+                    layer.tags.retain(|t| *t != tag);
                 }
             }
 
