@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, Margin, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2, WidgetText};
 use egui_dock::TabViewer;
@@ -45,6 +45,8 @@ pub struct PanelState {
     pub timeline_view: Option<(f32, f64)>,
     /// A zoom asked for by a shortcut, applied when the timeline next draws.
     pub timeline_zoom_request: Option<ZoomRequest>,
+    /// Puppets folded to their presence row in the timeline.
+    pub timeline_collapsed: BTreeSet<String>,
     pub selected_project_row: usize,
     pub controls_sub_tab: ControlsSubTab,
     pub active_rig_tool: RigTool,
@@ -81,6 +83,7 @@ impl Default for PanelState {
             timeline_search: String::new(),
             timeline_view: None,
             timeline_zoom_request: None,
+            timeline_collapsed: BTreeSet::new(),
             selected_project_row: 2,
             controls_sub_tab: ControlsSubTab::Perform,
             active_rig_tool: RigTool::Select,
@@ -695,6 +698,8 @@ impl StudioTabViewer<'_> {
             _ => None,
         };
         let mut commands: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        // Takes belong to the scene's puppet (the first); folding it hides their rows.
+        let takes_shown = scene.puppets.first().is_none_or(|p| !self.state.timeline_collapsed.contains(&p.id));
         let mut toggle_mute_idx: Option<usize> = None;
         let mut split_requested = false;
 
@@ -709,14 +714,28 @@ impl StudioTabViewer<'_> {
                 });
                 ui.add_space(6.0);
                 for puppet in &scene.puppets {
-                    let selected = selection == Selection::Puppet(puppet.id.clone());
-                    let row = ui.selectable_label(selected, egui::RichText::new(format!("♟  {}", puppet.name)).color(theme::TEXT_PRIMARY).size(11.0));
-                    if row.clicked() {
-                        commands.push(("selection.select_puppet", serde_json::json!({ "puppet": puppet.id })));
-                    }
+                    ui.horizontal(|ui| {
+                        // The chevron folds the puppet to its presence row, hiding its takes.
+                        let expanded = !self.state.timeline_collapsed.contains(&puppet.id);
+                        let chevron = ui.small_button(if expanded { "⏷" } else { "⏵" }).on_hover_text(if expanded {
+                            "Collapse puppet"
+                        } else {
+                            "Expand puppet"
+                        });
+                        ui.ctx().accesskit_node_builder(chevron.id, |node| node.set_expanded(expanded));
+                        if chevron.clicked() && !self.state.timeline_collapsed.remove(&puppet.id) {
+                            self.state.timeline_collapsed.insert(puppet.id.clone());
+                        }
+                        let selected = selection == Selection::Puppet(puppet.id.clone());
+                        let row =
+                            ui.selectable_label(selected, egui::RichText::new(format!("♟  {}", puppet.name)).color(theme::TEXT_PRIMARY).size(11.0));
+                        if row.clicked() {
+                            commands.push(("selection.select_puppet", serde_json::json!({ "puppet": puppet.id })));
+                        }
+                    });
                     ui.add_space(2.0);
                 }
-                for (idx, take) in timeline.takes.iter().enumerate() {
+                for (idx, take) in timeline.takes.iter().enumerate().filter(|_| takes_shown) {
                     ui.horizontal(|ui| {
                         let icon = if take.track == TrackKind::Audio { "🔊" } else { "👁" };
                         let color = if take.muted { theme::TEXT_DISABLED } else { theme::TEXT_MUTED };
@@ -906,7 +925,7 @@ impl StudioTabViewer<'_> {
                 .puppets
                 .iter()
                 .map(|p| (Selection::Puppet(p.id.clone()), p.name.clone(), 0, duration, theme::TIMELINE_PUPPET_BAR, timeline_text::PUPPET_KIND, None))
-                .chain(timeline.takes.iter().map(|t| {
+                .chain(timeline.takes.iter().filter(|_| takes_shown).map(|t| {
                     (Selection::Take(t.id.clone()), t.name.clone(), t.start_frame, t.end_frame, track_color(t.track), track_label(t.track), Some(t))
                 }));
             let mut row = 0;
