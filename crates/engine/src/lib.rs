@@ -128,6 +128,11 @@ impl Session {
                 description: "Add a new empty scene and switch to it.".to_owned(),
             },
             CommandSpec {
+                id: "scene.set_fps".to_owned(),
+                label: "Set Scene Frame Rate".to_owned(),
+                description: "Set the active scene's {\"fps\": n}, between 1 and 240. Undoable; setting the current rate records nothing.".to_owned(),
+            },
+            CommandSpec {
                 id: "scene.snapshot".to_owned(),
                 label: "Take Snapshot".to_owned(),
                 description: "Render a scene frame to PNG through the CPU oracle renderer.".to_owned(),
@@ -263,6 +268,25 @@ impl Session {
                 });
                 self.document.active_scene = self.document.scenes.len() - 1;
                 Ok(serde_json::json!({ "ok": true, "scene_index": self.document.active_scene, "name": name }))
+            }
+            "scene.set_fps" => {
+                let fps = args.get("fps").and_then(serde_json::Value::as_f64).filter(|f| f.is_finite() && (1.0..=240.0).contains(f));
+                let fps = fps.ok_or_else(|| invalid("scene.set_fps", "expected a frame rate between 1 and 240 in \"fps\""))? as f32;
+                let active = self.document.active_scene;
+                let current = self
+                    .document
+                    .scenes
+                    .get(active)
+                    .map(|scene| scene.fps)
+                    .ok_or_else(|| EngineError::NotFound { command: "scene.set_fps".to_owned(), what: "an active scene".to_owned() })?;
+                let changed = current != fps;
+                if changed {
+                    self.push_undo();
+                    if let Some(scene) = self.document.scenes.get_mut(active) {
+                        scene.fps = fps;
+                    }
+                }
+                Ok(serde_json::json!({ "ok": true, "fps": fps, "changed": changed }))
             }
             "scene.snapshot" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
@@ -557,6 +581,24 @@ mod tests {
                 session.execute("edit.undo", &serde_json::json!({})).unwrap();
                 assert_eq!(session.document, before, "{command} {args} left an undo step");
             }
+        }
+    }
+
+    #[test]
+    fn setting_the_frame_rate_is_undoable_and_the_same_rate_records_nothing() {
+        let mut session = Session::default();
+        let original = session.document.scenes[0].fps;
+        session.execute("doc.rename", &serde_json::json!({ "title": "Marker" })).unwrap();
+        session.execute("scene.set_fps", &serde_json::json!({ "fps": original })).unwrap();
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_ne!(session.document.title, "Marker", "the same rate added no undo step, so undo reverted the rename");
+        session.execute("scene.set_fps", &serde_json::json!({ "fps": original + 6.0 })).unwrap();
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.document.scenes[0].fps, original);
+        for junk in [serde_json::json!({ "fps": 0 }), serde_json::json!({ "fps": "fast" }), serde_json::json!({})] {
+            let before = session.document.clone();
+            assert!(session.execute("scene.set_fps", &junk).is_err(), "{junk}");
+            assert_eq!(session.document, before);
         }
     }
 }
