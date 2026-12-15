@@ -12,6 +12,7 @@ use puppetcraft_rig::{
     BreathingParams, PartTag, Puppet, PuppetLayer, RigPin, TriggerDef, TriggerRuntime, WalkParams, sample_walk_cycle, solve_two_bone_ik,
 };
 
+use crate::project_list::{self, Sort, SortColumn};
 use crate::selection_properties;
 use crate::theme;
 use crate::timeline_view::{self, TimeAxis, text as timeline_text, visible_frames};
@@ -41,7 +42,7 @@ pub struct PanelState {
     pub triggers_search: String,
     pub properties_search: String,
     pub timeline_search: String,
-    pub selected_project_row: usize,
+    pub project_sort: Sort,
     pub controls_sub_tab: ControlsSubTab,
     pub active_rig_tool: RigTool,
     pub recording: bool,
@@ -75,7 +76,7 @@ impl Default for PanelState {
             triggers_search: String::new(),
             properties_search: String::new(),
             timeline_search: String::new(),
-            selected_project_row: 2,
+            project_sort: Sort::default(),
             controls_sub_tab: ControlsSubTab::Perform,
             active_rig_tool: RigTool::Select,
             recording: false,
@@ -172,45 +173,70 @@ impl StudioTabViewer<'_> {
     }
 
     fn draw_project_panel(&mut self, ui: &mut egui::Ui) {
-        let puppet_name = self.active_puppet_name();
-        let scene_name = self.active_scene_name();
+        let all = project_list::items(&self.session.document);
+        let selection = self.session.selection().clone();
+        let mut pick: Option<Selection> = None;
 
         egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
             search_box(ui, &mut self.state.project_search, "Search project...");
             ui.add_space(6.0);
 
+            // Column headers sort; the arrow marks the active column and its direction.
+            let sort = self.state.project_sort;
+            let header = |ui: &mut egui::Ui, column: SortColumn, label: &str| {
+                let arrow = if sort.column == column { if sort.ascending { " ↑" } else { " ↓" } } else { "" };
+                let color = if sort.column == column { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED };
+                let response = ui.add(egui::Button::new(egui::RichText::new(format!("{label}{arrow}")).color(color).size(11.0)).frame(false));
+                response.on_hover_text(format!("Sort by {label}")).clicked()
+            };
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Name").color(theme::TEXT_MUTED).size(11.0));
+                if header(ui, SortColumn::Name, project_list::text::NAME) {
+                    self.state.project_sort = sort.clicked(SortColumn::Name);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("Type ↑").color(theme::TEXT_MUTED).size(11.0));
+                    if header(ui, SortColumn::Type, project_list::text::TYPE) {
+                        self.state.project_sort = sort.clicked(SortColumn::Type);
+                    }
                 });
             });
             ui.separator();
 
-            let rows = [("♪  Voiceover_Take_01.wav", "Audio"), ("♟  ", "Puppet"), ("🎬  ", "Scene")];
-            for (idx, (prefix, kind)) in rows.iter().enumerate() {
-                let label = match idx {
-                    1 => format!("{prefix}{puppet_name}"),
-                    2 => format!("{prefix}{scene_name}"),
-                    _ => (*prefix).to_owned(),
-                };
-                let selected = self.state.selected_project_row == idx;
+            let rows = project_list::shown(&all, &self.state.project_search, self.state.project_sort);
+            if rows.is_empty() {
+                ui.label(egui::RichText::new(project_list::text::NO_MATCHES).color(theme::TEXT_MUTED).size(11.0));
+            }
+            for item in &rows {
+                let selected = item.selects != Selection::None && item.selects == selection;
                 let bg = if selected { theme::BG_ROW_SELECTED } else { Color32::TRANSPARENT };
                 let resp = egui::Frame::NONE
                     .fill(bg)
                     .inner_margin(Margin::symmetric(4, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(label).color(theme::TEXT_PRIMARY).size(11.5));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(egui::RichText::new(*kind).color(theme::TEXT_MUTED).size(11.0));
+                                ui.label(egui::RichText::new(item.kind.label()).color(theme::TEXT_MUTED).size(11.0));
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    // Long names are cut to the column; the full name shows on hover.
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("{}  {}", item.kind.glyph(), item.name))
+                                                .color(theme::TEXT_PRIMARY)
+                                                .size(11.5),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&item.name);
+                                });
                             });
                         });
                     })
                     .response
                     .interact(egui::Sense::click());
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, format!("{}: {}", item.kind.label(), item.name))
+                });
                 if resp.clicked() {
-                    self.state.selected_project_row = idx;
+                    pick = Some(item.selects.clone());
                 }
             }
 
@@ -229,6 +255,29 @@ impl StudioTabViewer<'_> {
                 ui.separator();
             });
         });
+
+        // Selecting retargets the other panels: a puppet shows its source properties and its triggers.
+        match pick {
+            Some(Selection::Puppet(id)) => self.run_command("selection.select_puppet", &serde_json::json!({ "puppet": id })),
+            Some(Selection::Take(id)) => self.run_command("selection.select_take", &serde_json::json!({ "take": id })),
+            Some(_) => self.run_command("selection.clear", &serde_json::json!({})),
+            None => {}
+        }
+    }
+
+    /// Index of the puppet the other panels follow: the selected one, or the
+    /// owner of a selected take (the scene's first puppet), else the first.
+    fn selected_puppet_index(&self) -> usize {
+        let scene = self.session.document.scenes.get(self.session.document.active_scene);
+        match (self.session.selection(), scene) {
+            (Selection::Puppet(id), Some(scene)) => scene.puppets.iter().position(|p| p.id == *id).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Whether a puppet (or one of its takes) is selected, so puppet panels have something to show.
+    fn puppet_selected(&self) -> bool {
+        matches!(self.session.selection(), Selection::Puppet(_) | Selection::Take(_))
     }
 
     fn draw_history_panel(&mut self, ui: &mut egui::Ui) {
@@ -249,14 +298,22 @@ impl StudioTabViewer<'_> {
     }
 
     fn draw_triggers_panel(&mut self, ui: &mut egui::Ui) {
-        let puppet_name = self.active_puppet_name();
+        // The triggers of the selected puppet.
+        let puppet_index = self.selected_puppet_index();
+        let puppet_name = self
+            .session
+            .document
+            .scenes
+            .get(self.session.document.active_scene)
+            .and_then(|s| s.puppets.get(puppet_index))
+            .map_or_else(|| self.active_puppet_name(), |p| p.name.clone());
         egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("🎹  {puppet_name}")).color(theme::TEXT_PRIMARY).size(12.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("+").on_hover_text("Add Trigger to Active Swap Set").clicked() {
                         if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
-                            if let Some(puppet) = scene.puppets.first_mut() {
+                            if let Some(puppet) = scene.puppets.get_mut(puppet_index) {
                                 if let Some(set) = puppet.swap_sets.first_mut() {
                                     let idx = set.triggers.len() + 1;
                                     set.triggers.push(TriggerDef {
@@ -282,7 +339,7 @@ impl StudioTabViewer<'_> {
                 .document
                 .scenes
                 .get(self.session.document.active_scene)
-                .and_then(|s| s.puppets.first())
+                .and_then(|s| s.puppets.get(puppet_index))
                 .map(|p| p.swap_sets.clone())
                 .unwrap_or_default();
 
@@ -329,7 +386,7 @@ impl StudioTabViewer<'_> {
             }
             if let Some((si, ti)) = latch_toggle {
                 if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
-                    if let Some(puppet) = scene.puppets.first_mut() {
+                    if let Some(puppet) = scene.puppets.get_mut(puppet_index) {
                         if let Some(trig) = puppet.swap_sets.get_mut(si).and_then(|s| s.triggers.get_mut(ti)) {
                             trig.latch = !trig.latch;
                         }
@@ -340,13 +397,20 @@ impl StudioTabViewer<'_> {
     }
 
     fn draw_controls_panel(&mut self, ui: &mut egui::Ui) {
-        let puppet_name = self.active_puppet_name();
+        let puppet_index = self.selected_puppet_index();
+        let puppet_name = self
+            .session
+            .document
+            .scenes
+            .get(self.session.document.active_scene)
+            .and_then(|s| s.puppets.get(puppet_index))
+            .map_or_else(|| self.active_puppet_name(), |p| p.name.clone());
         let swap_sets = self
             .session
             .document
             .scenes
             .get(self.session.document.active_scene)
-            .and_then(|s| s.puppets.first())
+            .and_then(|s| s.puppets.get(puppet_index))
             .map(|p| p.swap_sets.clone())
             .unwrap_or_default();
 
@@ -369,6 +433,12 @@ impl StudioTabViewer<'_> {
             });
             ui.separator();
 
+            if !self.puppet_selected() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(egui::RichText::new("Select a puppet to build its controls.").color(theme::TEXT_MUTED).size(11.5));
+                });
+                return;
+            }
             if !self.state.controls_generated {
                 ui.centered_and_justified(|ui| {
                     if theme::pill_button(ui, &format!("Generate Controls for \"{puppet_name}\"")).clicked() {
@@ -1032,8 +1102,10 @@ impl StudioTabViewer<'_> {
             search_box(ui, &mut self.state.properties_search, "Search properties...");
             ui.add_space(6.0);
 
+            // Rig mode, or a puppet picked in the project list, shows the puppet's source properties.
+            let source_view = self.workspace == WorkspaceKind::Rig || matches!(self.session.selection(), Selection::Puppet(_));
             egui::ScrollArea::vertical().show(ui, |ui| {
-                if self.workspace == WorkspaceKind::Rig {
+                if source_view {
                     egui::CollapsingHeader::new("Puppet").default_open(true).show(ui, |ui| {
                         ui.label(egui::RichText::new("source/starter-puppet.puppetcraft").color(theme::ACCENT_BLUE_TEXT).size(11.0));
                         ui.checkbox(&mut self.state.auto_sync_artwork, "Auto-sync with Artwork");
@@ -1045,6 +1117,13 @@ impl StudioTabViewer<'_> {
                     });
 
                     ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("+").on_hover_text("Add Behavior (not yet implemented)").clicked() {
+                                self.state.status_message = Some("Adding behaviors is not implemented yet.".to_owned());
+                            }
+                        });
+                    });
                     egui::CollapsingHeader::new("Behaviors").default_open(true).show(ui, |ui| {
                         for name in ["Dragger", "Eye Gaze", "Face", "Handle Fixer"] {
                             egui::CollapsingHeader::new(name).default_open(false).show(ui, |ui| {
