@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::physics::BreathingParams;
 use crate::walk::{WalkParams, WalkStyle};
+use crate::{PartTag, PuppetLayer};
 
 /// What a behaviour does. Names here are ids, not labels; [`Behavior::name`] is what users see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,6 +26,9 @@ pub struct BehaviorInput {
     pub id: String,
     pub name: String,
     pub armed: bool,
+    /// Armed whenever the behaviour is added to a recording setup (the default-arming menu).
+    #[serde(default)]
+    pub armed_by_default: bool,
 }
 
 /// Unit shown after a number parameter.
@@ -78,17 +82,57 @@ pub struct BehaviorParam {
     /// Id of a bool parameter of the same behaviour; this parameter is only
     /// in effect, and only editable in the panel, while that bool is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled_when: Option<String>,
+    pub enabled_when: Option<Condition>,
+    /// The value a reset puts back; `None` for groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<ParamValue>,
+    /// One plain sentence on what the parameter does, shown on hover.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub help: String,
+}
+
+/// When a parameter is in effect, in terms of another parameter of the same behaviour.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Condition {
+    /// The named bool is on.
+    IsOn(String),
+    /// The named number or angle is not zero.
+    NotZero(String),
+    /// The named choice has this option selected.
+    ChoiceIs(String, String),
 }
 
 impl BehaviorParam {
     fn new(id: &str, label: &str, value: ParamValue) -> Self {
-        Self { id: id.to_owned(), label: label.to_owned(), value, enabled_when: None }
+        let default = (!matches!(value, ParamValue::Group(_))).then(|| value.clone());
+        Self { id: id.to_owned(), label: label.to_owned(), value, enabled_when: None, default, help: String::new() }
     }
 
-    fn when(mut self, bool_param: &str) -> Self {
-        self.enabled_when = Some(bool_param.to_owned());
+    fn when(mut self, condition: Condition) -> Self {
+        self.enabled_when = Some(condition);
         self
+    }
+
+    fn help(mut self, text: &str) -> Self {
+        text.clone_into(&mut self.help);
+        self
+    }
+
+    /// Whether the value differs from the default (groups never do).
+    #[must_use]
+    pub fn is_changed(&self) -> bool {
+        self.default.as_ref().is_some_and(|default| !same_value(default, &self.value))
+    }
+}
+
+/// Values compare by what the user sees: numbers and angles by value, choices by the selected option.
+fn same_value(a: &ParamValue, b: &ParamValue) -> bool {
+    match (a, b) {
+        (ParamValue::Number { value: x, .. }, ParamValue::Number { value: y, .. }) | (ParamValue::Angle(x), ParamValue::Angle(y)) => {
+            (x - y).abs() <= f32::EPSILON * x.abs().max(1.0)
+        }
+        (ParamValue::Choice { selected: x, .. }, ParamValue::Choice { selected: y, .. }) => x == y,
+        _ => a == b,
     }
 }
 
@@ -145,6 +189,12 @@ pub struct Behavior {
     pub enabled: bool,
     pub inputs: Vec<BehaviorInput>,
     pub params: Vec<BehaviorParam>,
+    /// Tags the behaviour looks for on the artwork (shown with match counts in rig mode).
+    #[serde(default)]
+    pub handles: Vec<PartTag>,
+    /// Left out of the record-mode behaviour list.
+    #[serde(default)]
+    pub hidden_in_record: bool,
 }
 
 impl Behavior {
@@ -177,17 +227,39 @@ impl Behavior {
         find_param(&self.params, id)
     }
 
-    /// Whether a parameter is in effect: every `enabled_when` bool on the way
-    /// to it, its own and its enclosing groups', is on. A dependency on a
-    /// parameter that is missing or not a bool counts as off.
+    /// Whether a parameter is in effect: every `enabled_when` condition on the
+    /// way to it, its own and its enclosing groups', holds. A condition on a
+    /// parameter that is missing or of another kind counts as not holding.
     #[must_use]
     pub fn param_enabled(&self, id: &str) -> bool {
         self.param_enabled_in(&self.params, id).unwrap_or(false)
     }
 
+    fn holds(&self, condition: &Condition) -> bool {
+        let value = |id: &str| self.param(id).map(|p| &p.value);
+        match condition {
+            Condition::IsOn(id) => matches!(value(id), Some(ParamValue::Bool(true))),
+            Condition::NotZero(id) => match value(id) {
+                Some(ParamValue::Number { value, .. } | ParamValue::Angle(value)) => *value != 0.0,
+                _ => false,
+            },
+            Condition::ChoiceIs(id, option) => {
+                matches!(value(id), Some(ParamValue::Choice { selected, options }) if options.get(*selected) == Some(option))
+            }
+        }
+    }
+
+    /// Puts a parameter back to its default.
+    pub fn reset_param(&mut self, id: &str) -> Result<(), BehaviorError> {
+        let param = find_param_mut(&mut self.params, id).ok_or_else(|| BehaviorError::UnknownParam(id.to_owned()))?;
+        let default = param.default.clone().ok_or(BehaviorError::WrongType { param: id.to_owned(), expected: "nothing: it is a group" })?;
+        param.value = default;
+        Ok(())
+    }
+
     fn param_enabled_in(&self, params: &[BehaviorParam], id: &str) -> Option<bool> {
         params.iter().find_map(|param| {
-            let own = param.enabled_when.as_deref().is_none_or(|dep| matches!(self.param(dep).map(|p| &p.value), Some(ParamValue::Bool(true))));
+            let own = param.enabled_when.as_ref().is_none_or(|condition| self.holds(condition));
             if param.id == id {
                 Some(own)
             } else if let ParamValue::Group(children) = &param.value {
@@ -261,7 +333,7 @@ fn number(value: f32, unit: Unit, min: f32, max: f32) -> ParamValue {
 }
 
 fn input(id: &str, name: &str, armed: bool) -> BehaviorInput {
-    BehaviorInput { id: id.to_owned(), name: name.to_owned(), armed }
+    BehaviorInput { id: id.to_owned(), name: name.to_owned(), armed, armed_by_default: armed }
 }
 
 fn number_param(behavior: &Behavior, id: &str) -> Option<f32> {
@@ -308,77 +380,142 @@ pub fn drag_stretch(behavior: &Behavior) -> f32 {
     number_param(behavior, "stretch").map_or(0.0, |percent| (percent / 100.0).clamp(0.0, 1.0))
 }
 
-/// Behaviours every new puppet (starter or imported) comes with. Every parameter here drives
-/// the stage; none is a placeholder.
+/// One plain degree-to-time step: a walk-cycle phase in degrees as seconds of the cycle.
 #[must_use]
-pub fn default_behaviors() -> Vec<Behavior> {
+pub fn walk_phase_seconds(behavior: &Behavior) -> f32 {
+    let steps = number_param(behavior, "steps").filter(|s| *s > 0.0).unwrap_or(WalkParams::default().steps_per_second);
+    match behavior.param("phase").map(|p| &p.value) {
+        Some(ParamValue::Angle(degrees)) if behavior.param_enabled("phase") => degrees / 360.0 / steps,
+        _ => 0.0,
+    }
+}
+
+impl BehaviorKind {
+    /// Every behaviour PuppetCraft has, in the order the add menu lists them (alphabetical by name).
+    pub const ALL: [Self; 5] = [Self::Breathing, Self::HandDrag, Self::HeadFollow, Self::MouthSync, Self::Walk];
+
+    /// The behaviour's name as users see it. Our own names (docs/feature-names.md).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::HeadFollow => "Head Follow",
+            Self::MouthSync => "Mouth Sync",
+            Self::HandDrag => "Hand Drag",
+            Self::Walk => "Walk",
+            Self::Breathing => "Breathing",
+        }
+    }
+
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::HeadFollow => "head-follow",
+            Self::MouthSync => "mouth-sync",
+            Self::HandDrag => "hand-drag",
+            Self::Walk => "walk",
+            Self::Breathing => "breathing",
+        }
+    }
+}
+
+/// A new behaviour of `kind` with default parameters. Every parameter drives the stage; none is a placeholder.
+#[must_use]
+pub fn default_behavior(kind: BehaviorKind) -> Behavior {
     let breathing = BreathingParams::default();
     let walk = WalkParams::default();
-    vec![
-        Behavior {
-            id: "head-follow".to_owned(),
-            kind: BehaviorKind::HeadFollow,
-            name: "Head Follow".to_owned(),
-            enabled: true,
-            inputs: vec![input("camera", "Camera", true)],
-            params: Vec::new(),
-        },
-        Behavior {
-            id: "mouth-sync".to_owned(),
-            kind: BehaviorKind::MouthSync,
-            name: "Mouth Sync".to_owned(),
-            enabled: true,
-            inputs: vec![input("microphone", "Microphone", true)],
-            params: Vec::new(),
-        },
-        Behavior {
-            id: "hand-drag".to_owned(),
-            kind: BehaviorKind::HandDrag,
-            name: "Hand Drag".to_owned(),
-            enabled: true,
-            inputs: vec![input("mouse", "Mouse", false)],
-            params: vec![BehaviorParam::new("stretch", "Stretch", number(10.0, Unit::Percent, 0.0, 100.0))],
-        },
-        Behavior {
-            id: "walk".to_owned(),
-            kind: BehaviorKind::Walk,
-            name: "Walk".to_owned(),
-            enabled: true,
-            inputs: vec![input("arrow-keys", "Arrow Keys", false)],
-            params: vec![
+    let (inputs, params, handles) = match kind {
+        BehaviorKind::HeadFollow => (vec![input("camera", "Camera", true)], Vec::new(), vec![PartTag::Head]),
+        BehaviorKind::MouthSync => (vec![input("microphone", "Microphone", true)], Vec::new(), vec![PartTag::Mouth]),
+        BehaviorKind::HandDrag => (
+            vec![input("mouse", "Mouse", false)],
+            vec![
+                BehaviorParam::new("stretch", "Stretch", number(10.0, Unit::Percent, 0.0, 100.0))
+                    .help("How far a dragged arm may stretch past its length; 0% keeps it rigid."),
+            ],
+            vec![PartTag::LeftWrist, PartTag::RightWrist],
+        ),
+        BehaviorKind::Walk => (
+            vec![input("arrow-keys", "Arrow Keys", false)],
+            vec![
                 BehaviorParam::new(
                     "style",
                     "Style",
                     ParamValue::Choice { selected: 0, options: ["Walk", "Strut", "Sneak", "Run"].map(str::to_owned).to_vec() },
-                ),
-                BehaviorParam::new("steps", "Steps per Second", number(walk.steps_per_second, Unit::None, 0.2, 5.0)),
-                BehaviorParam::new("stride", "Stride", number(walk.stride_length, Unit::Pixels, 0.0, 200.0)),
-                BehaviorParam::new("move-body", "Move Body", ParamValue::Bool(true)),
+                )
+                .help("The kind of gait."),
+                BehaviorParam::new("steps", "Steps per Second", number(walk.steps_per_second, Unit::None, 0.2, 5.0))
+                    .help("How quickly the legs step."),
+                BehaviorParam::new("stride", "Stride", number(walk.stride_length, Unit::Pixels, 0.0, 200.0))
+                    .help("How far each step reaches; 0 px keeps the feet in place."),
+                BehaviorParam::new("phase", "Step Phase", ParamValue::Angle(0.0))
+                    .when(Condition::NotZero("stride".to_owned()))
+                    .help("Where in the step cycle the walk starts; only matters while the legs move."),
+                BehaviorParam::new("move-body", "Move Body", ParamValue::Bool(true)).help("Swing the arms and bob the body while walking."),
                 BehaviorParam::new(
                     "body",
                     "Body Motion",
                     ParamValue::Group(vec![
-                        BehaviorParam::new("arm-swing", "Arm Swing", number(walk.arm_swing * 100.0, Unit::Percent, 0.0, 100.0)),
-                        BehaviorParam::new("body-bob", "Body Bob", number(walk.body_bob, Unit::Pixels, 0.0, 30.0)),
+                        BehaviorParam::new("arm-swing", "Arm Swing", number(walk.arm_swing * 100.0, Unit::Percent, 0.0, 100.0))
+                            .help("How far the arms swing; looks natural between 30% and 60%."),
+                        BehaviorParam::new("body-bob", "Body Bob", number(walk.body_bob, Unit::Pixels, 0.0, 30.0))
+                            .help("How far the body rises and falls per step."),
                     ]),
                 )
-                .when("move-body"),
+                .when(Condition::IsOn("move-body".to_owned())),
             ],
-        },
-        Behavior {
-            id: "breathing".to_owned(),
-            kind: BehaviorKind::Breathing,
-            name: "Breathing".to_owned(),
-            enabled: true,
-            inputs: Vec::new(),
-            params: vec![
-                BehaviorParam::new("cycle", "Cycle Length", number(1.0 / breathing.rate_hz, Unit::Seconds, 0.5, 20.0)),
-                BehaviorParam::new("rise", "Rise", number(breathing.vertical_amplitude, Unit::Pixels, 0.0, 20.0)),
-                BehaviorParam::new("swell", "Swell", ParamValue::Bool(true)),
-                BehaviorParam::new("swell-amount", "Swell Amount", number(breathing.scale_amplitude * 100.0, Unit::Percent, 0.0, 10.0)).when("swell"),
+            vec![PartTag::LeftLeg, PartTag::RightLeg, PartTag::LeftKnee, PartTag::RightKnee, PartTag::LeftAnkle, PartTag::RightAnkle],
+        ),
+        BehaviorKind::Breathing => (
+            Vec::new(),
+            vec![
+                BehaviorParam::new("cycle", "Cycle Length", number(1.0 / breathing.rate_hz, Unit::Seconds, 0.5, 20.0))
+                    .help("Seconds for one breath in and out; calm breathing is 3 to 5 seconds."),
+                BehaviorParam::new("rise", "Rise", number(breathing.vertical_amplitude, Unit::Pixels, 0.0, 20.0)).help("How far the chest rises."),
+                BehaviorParam::new("swell", "Swell", ParamValue::Bool(true)).help("Let the chest grow slightly while breathing in."),
+                BehaviorParam::new("swell-amount", "Swell Amount", number(breathing.scale_amplitude * 100.0, Unit::Percent, 0.0, 10.0))
+                    .when(Condition::IsOn("swell".to_owned()))
+                    .help("How much the chest grows; subtle below 3%."),
             ],
-        },
-    ]
+            vec![PartTag::Torso],
+        ),
+    };
+    Behavior { id: kind.id().to_owned(), kind, name: kind.name().to_owned(), enabled: true, inputs, params, handles, hidden_in_record: false }
+}
+
+/// Behaviours every new puppet (starter or imported) comes with.
+#[must_use]
+pub fn default_behaviors() -> Vec<Behavior> {
+    [BehaviorKind::HeadFollow, BehaviorKind::MouthSync, BehaviorKind::HandDrag, BehaviorKind::Walk, BehaviorKind::Breathing]
+        .map(default_behavior)
+        .to_vec()
+}
+
+/// Where the artwork provides a tag a behaviour looks for: one `path:tags` entry per
+/// tagged layer or handle. An empty list means the tag is missing.
+#[must_use]
+pub fn handle_matches(root: &PuppetLayer, tag: PartTag) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_handles(root, tag, &mut Vec::new(), &mut found);
+    found
+}
+
+fn collect_handles(layer: &PuppetLayer, tag: PartTag, path: &mut Vec<String>, found: &mut Vec<String>) {
+    path.push(layer.name.clone());
+    let here = path.join("/");
+    if layer.tags.contains(&tag) {
+        found.push(format!("{here}:{}", tag_list(&layer.tags)));
+    }
+    for pin in layer.pins.iter().filter(|pin| pin.tags.contains(&tag)) {
+        found.push(format!("{here}/{}:{}", pin.name, tag_list(&pin.tags)));
+    }
+    for child in &layer.children {
+        collect_handles(child, tag, path, found);
+    }
+    path.pop();
+}
+
+fn tag_list(tags: &[PartTag]) -> String {
+    tags.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -386,7 +523,7 @@ mod tests {
     use super::*;
 
     fn starter(kind: BehaviorKind) -> Behavior {
-        default_behaviors().into_iter().find(|b| b.kind == kind).expect("starter behavior")
+        default_behavior(kind)
     }
 
     #[test]
@@ -407,7 +544,7 @@ mod tests {
         let mut behavior = starter(BehaviorKind::Breathing);
         for target in ["no-such-param", "rise"] {
             if let Some(param) = behavior.params.iter_mut().find(|p| p.id == "swell-amount") {
-                param.enabled_when = Some(target.to_owned());
+                param.enabled_when = Some(Condition::IsOn(target.to_owned()));
             }
             assert!(!behavior.param_enabled("swell-amount"), "depends on {target}");
         }
@@ -484,5 +621,81 @@ mod tests {
         assert_eq!(behavior.arm_state(), ArmState::Armed, "still armed while another input is");
         behavior.set_armed(None, false).unwrap();
         assert_eq!(behavior.arm_state(), ArmState::NotArmed);
+    }
+
+    #[test]
+    fn a_parameter_is_changed_until_it_is_reset_to_its_default() {
+        let mut walk = starter(BehaviorKind::Walk);
+        let all = |b: &Behavior| -> Vec<bool> {
+            let mut changed = Vec::new();
+            fn visit(params: &[BehaviorParam], out: &mut Vec<bool>) {
+                for p in params {
+                    out.push(p.is_changed());
+                    if let ParamValue::Group(children) = &p.value {
+                        visit(children, out);
+                    }
+                }
+            }
+            visit(&b.params, &mut changed);
+            changed
+        };
+        assert!(all(&walk).iter().all(|c| !c), "a new behaviour has nothing changed");
+        for (id, value) in [
+            ("stride", ParamInput::Number(12.0)),
+            ("style", ParamInput::Text("Run".to_owned())),
+            ("move-body", ParamInput::Bool(false)),
+            ("arm-swing", ParamInput::Number(5.0)),
+        ] {
+            walk.set_param(id, value).unwrap();
+            assert!(walk.param(id).is_some_and(BehaviorParam::is_changed), "{id} changed");
+            walk.reset_param(id).unwrap();
+            assert!(!walk.param(id).is_some_and(BehaviorParam::is_changed), "{id} reset");
+        }
+        assert!(walk.reset_param("body").is_err(), "a group has no default");
+        assert!(walk.reset_param("missing").is_err());
+    }
+
+    #[test]
+    fn value_conditions_follow_the_number_or_choice_they_name() {
+        let mut walk = starter(BehaviorKind::Walk);
+        assert!(walk.param_enabled("phase"));
+        walk.set_param("stride", ParamInput::Number(0.0)).unwrap();
+        assert!(!walk.param_enabled("phase"), "no step phase while the feet stay in place");
+        walk.params
+            .push(BehaviorParam::new("run-only", "Run Only", ParamValue::Bool(true)).when(Condition::ChoiceIs("style".to_owned(), "Run".to_owned())));
+        assert!(!walk.param_enabled("run-only"));
+        walk.set_param("style", ParamInput::Text("Run".to_owned())).unwrap();
+        assert!(walk.param_enabled("run-only"));
+        walk.params.push(BehaviorParam::new("odd", "Odd", ParamValue::Bool(true)).when(Condition::NotZero("style".to_owned())));
+        assert!(!walk.param_enabled("odd"), "a number condition on a choice does not hold");
+    }
+
+    #[test]
+    fn handle_matches_lists_every_tagged_layer_and_handle_with_its_path() {
+        let mut root = PuppetLayer::new("root", "Root");
+        let mut arm = PuppetLayer::new("arm", "Arm");
+        arm.tags.push(PartTag::LeftWrist);
+        arm.pins.push(crate::RigPin {
+            name: "Wrist".to_owned(),
+            position: puppetcraft_geom::Vec2::ZERO,
+            fixed: false,
+            draggable: true,
+            tags: vec![PartTag::LeftWrist, PartTag::Draggable],
+        });
+        root.children.push(arm);
+        let found = handle_matches(&root, PartTag::LeftWrist);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|f| f.starts_with("Root/Arm")), "{found:?}");
+        assert!(handle_matches(&root, PartTag::Mouth).is_empty(), "a tag the artwork lacks has no matches");
+    }
+
+    #[test]
+    fn the_walk_phase_shifts_time_only_while_the_legs_move() {
+        let mut walk = starter(BehaviorKind::Walk);
+        assert!(walk_phase_seconds(&walk).abs() < f32::EPSILON);
+        walk.set_param("phase", ParamInput::Number(180.0)).unwrap();
+        assert!(walk_phase_seconds(&walk) > 0.0);
+        walk.set_param("stride", ParamInput::Number(0.0)).unwrap();
+        assert!(walk_phase_seconds(&walk).abs() < f32::EPSILON);
     }
 }
