@@ -413,7 +413,7 @@ impl eframe::App for PuppetCraftApp {
                 ui.add(egui::TextEdit::singleline(&mut path).desired_width(340.0));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Run").clicked() {
+                    if theme::pill(ui, "Run", true).clicked() {
                         let frame = self.session.transport().frame();
                         let args = serde_json::json!({ "path": path, "frame": frame });
                         match self.session.execute(kind.command_id(), &args) {
@@ -426,7 +426,7 @@ impl eframe::App for PuppetCraftApp {
                             }
                         }
                     }
-                    if ui.button("Cancel").clicked() {
+                    if theme::pill(ui, "Cancel", false).clicked() {
                         keep_open = false;
                     }
                 });
@@ -480,7 +480,7 @@ impl eframe::App for PuppetCraftApp {
                 ui.checkbox(&mut self.menu_settings.snap_to_frames, "Snap Timeline to Frames");
                 ui.checkbox(&mut self.menu_settings.countdown_before_recording, "Countdown Before Recording");
                 ui.add_space(8.0);
-                if ui.button("Reset UI Scale").clicked() {
+                if theme::pill(ui, "Reset UI Scale", false).clicked() {
                     self.ui_scale = 1.0;
                     ctx.set_zoom_factor(1.0);
                 }
@@ -495,7 +495,7 @@ impl eframe::App for PuppetCraftApp {
                 ui.label("Lightweight, clean-room 2D character animation studio in 100% pure Rust.");
                 ui.label("Dual-licensed under MIT OR Apache-2.0.");
                 ui.add_space(8.0);
-                if ui.button("Close").clicked() {
+                if theme::pill(ui, "Close", true).clicked() {
                     self.show_about = false;
                 }
             });

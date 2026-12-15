@@ -26,10 +26,6 @@ mod text {
     pub fn frame_number(frame: u64) -> String {
         format!("frame {frame}")
     }
-
-    pub fn frame_rate(fps: f32) -> String {
-        format!("{fps} fps")
-    }
 }
 
 /// What the bar asks of the panel beyond transport commands: recording is
@@ -58,7 +54,8 @@ pub fn draw(ui: &mut egui::Ui, session: &mut Session, recording: bool, status_me
                 });
                 ui.horizontal(|ui| {
                     if let Some(fps) = scene {
-                        ui.label(RichText::new(text::frame_rate(fps)).size(theme::FONT_SIZE_TRANSPORT_DETAIL).color(theme::TEXT_MUTED));
+                        // Read-only: grey number, muted unit.
+                        theme::value_with_unit(ui, f64::from(fps), 0, "fps", false, theme::FONT_SIZE_TRANSPORT_DETAIL);
                     }
                     // The play state in words, so it never depends on the button colour alone.
                     // A live region, so a change by shortcut is announced.

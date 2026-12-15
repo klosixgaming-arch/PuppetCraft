@@ -329,7 +329,7 @@ impl StudioTabViewer<'_> {
                                 }
                                 let key_text = trig.key.as_deref().unwrap_or("—");
                                 ui.label(egui::RichText::new(format!("[{key_text}]")).color(theme::READ_ONLY_VALUE).monospace().size(11.0));
-                                ui.label(egui::RichText::new(&trig.name).color(theme::TEXT_PRIMARY).size(11.5));
+                                theme::truncated_label(ui, egui::RichText::new(&trig.name).color(theme::TEXT_PRIMARY).size(11.5), &trig.name);
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let mut latch = trig.latch;
                                     if ui.checkbox(&mut latch, "Latch").changed() {
@@ -929,24 +929,24 @@ impl StudioTabViewer<'_> {
 
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if self.workspace == WorkspaceKind::Rig {
-                    egui::CollapsingHeader::new("Puppet").default_open(true).show(ui, |ui| {
+                    theme::section(ui, "Puppet", true, |ui| {
                         ui.label(egui::RichText::new("source/starter-puppet.puppetcraft").color(theme::ACCENT_BLUE_TEXT).size(11.0));
                         ui.checkbox(&mut self.state.auto_sync_artwork, "Auto-sync with Artwork");
                     });
 
-                    egui::CollapsingHeader::new("Puppet Mesh").default_open(true).show(ui, |ui| {
+                    theme::section(ui, "Puppet Mesh", true, |ui| {
                         property_text_row(ui, "Mesh Shape", "Contour");
                         property_text_row(ui, "Connect Islands", "Nearest");
                     });
 
                     ui.add_space(4.0);
-                    egui::CollapsingHeader::new("Behaviors").default_open(true).show(ui, |ui| {
+                    theme::section(ui, "Behaviors", true, |ui| {
                         for name in ["Dragger", "Eye Gaze", "Face", "Handle Fixer"] {
-                            egui::CollapsingHeader::new(name).default_open(false).show(ui, |ui| {
+                            theme::section(ui, name, false, |ui| {
                                 ui.label(egui::RichText::new("Behavior parameters pending.").color(theme::TEXT_MUTED).size(11.0));
                             });
                         }
-                        egui::CollapsingHeader::new("Limb IK").default_open(true).show(ui, |ui| {
+                        theme::section(ui, "Limb IK", true, |ui| {
                             property_slider_row(ui, "Stretchiness", &mut self.state.stretchiness, 0.0..=100.0, "%");
                             property_slider_row(ui, "Bend Strength", &mut self.state.bend_strength, 0.0..=100.0, "%");
                             ui.checkbox(&mut self.state.auto_arm_bend, "Auto Arm Bend");
@@ -954,13 +954,13 @@ impl StudioTabViewer<'_> {
                             ui.checkbox(&mut self.state.ground_detection, "Ground Detection");
                         });
                         for name in ["Lip Sync", "Physics", "Transform", "Triggers", "Walk"] {
-                            egui::CollapsingHeader::new(name).default_open(false).show(ui, |ui| {
+                            theme::section(ui, name, false, |ui| {
                                 ui.label(egui::RichText::new("Behavior parameters pending.").color(theme::TEXT_MUTED).size(11.0));
                             });
                         }
                     });
                 } else {
-                    egui::CollapsingHeader::new("Puppet Track Behaviors").default_open(true).show(ui, |ui| {
+                    theme::section(ui, "Puppet Track Behaviors", true, |ui| {
                         for (name, enabled, armed) in &mut self.state.track_behaviors {
                             ui.horizontal(|ui| {
                                 let eye_color = if *enabled { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED };
@@ -982,7 +982,7 @@ impl StudioTabViewer<'_> {
                     });
                     if self.workspace == WorkspaceKind::Stream {
                         ui.add_space(6.0);
-                        egui::CollapsingHeader::new("Replays").default_open(true).show(ui, |ui| {
+                        theme::section(ui, "Replays", true, |ui| {
                             ui.label(egui::RichText::new("No replays recorded yet.").color(theme::TEXT_MUTED).size(11.0));
                         });
                     }

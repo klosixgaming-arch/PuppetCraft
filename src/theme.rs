@@ -87,8 +87,22 @@ pub fn apply_studio_theme(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(3);
 
+    // Flat selection: a slightly lighter full-row band, no accent fill (accent is for takes and active tools).
+    visuals.selection.bg_fill = BG_ROW_SELECTED;
+    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    // Checkbox squares and dropdown boxes are dark with a light outline.
+    visuals.widgets.inactive.bg_fill = BG_INPUT;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_CONTROL);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    // Tooltips and menus: a dark box with a light border, no shadow, square-ish corners.
+    visuals.popup_shadow = egui::Shadow::NONE;
+    visuals.window_shadow = egui::Shadow::NONE;
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_POPUP);
+    visuals.menu_corner_radius = CornerRadius::same(3);
+
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;
+    style.interaction.tooltip_delay = TOOLTIP_DELAY_SECS;
     style.spacing.item_spacing = egui::vec2(6.0, 4.0);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
     style.spacing.window_margin = Margin::same(8);
@@ -121,6 +135,8 @@ pub fn dock_style(style: &egui::Style) -> DockStyle {
     dock.tab.tab_body.stroke = Stroke::new(1.0_f32, BORDER_DARK);
     dock.tab.tab_body.inner_margin = Margin::same(0);
 
+    // The active tab is brighter with a thin underline under its name.
+    dock.tab.hline_below_active_tab_name = true;
     dock.tab.active.bg_fill = BG_PANEL;
     dock.tab.active.text_color = TEXT_PRIMARY;
     dock.tab.active.outline_color = BORDER_DARK;
@@ -144,6 +160,88 @@ pub fn dock_style(style: &egui::Style) -> DockStyle {
     dock
 }
 
+pub const BORDER_CONTROL: Color32 = Color32::from_rgb(0x6A, 0x6A, 0x6A);
+pub const BORDER_POPUP: Color32 = Color32::from_rgb(0x5A, 0x5A, 0x5A);
+/// The default (confirm) pill in a dialog has a brighter border.
+pub const BORDER_PILL_DEFAULT: Color32 = Color32::from_rgb(0xD0, 0xD0, 0xD0);
+pub const BG_SECTION_STRIP: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
+/// Units after a number are muted.
+pub const UNIT_TEXT: Color32 = TEXT_MUTED;
+pub const TOOLTIP_DELAY_SECS: f32 = 0.8;
+
+/// Groups digits in threes with commas: "1920" → "1,920". Leaves a sign and decimals alone.
+#[must_use]
+pub fn group_thousands(number: &str) -> String {
+    let (sign, rest) = number.strip_prefix('-').map_or(("", number), |r| ("-", r));
+    let (int, frac) = rest.split_once('.').map_or((rest, None), |(i, f)| (i, Some(f)));
+    if !int.chars().all(|c| c.is_ascii_digit()) {
+        return number.to_owned();
+    }
+    let mut grouped = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    match frac {
+        Some(f) => format!("{sign}{grouped}.{f}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+/// A value with its unit: the number in the editable accent (or grey when read-only),
+/// then the unit muted, separated by a space ("1,920 px").
+pub fn value_with_unit(ui: &mut egui::Ui, value: f64, decimals: usize, unit: &str, editable: bool, size: f32) -> egui::Response {
+    let number = group_thousands(&format!("{value:.decimals$}"));
+    let mut job = egui::text::LayoutJob::default();
+    let number_color = if editable { ACCENT_BLUE_TEXT } else { TEXT_MUTED };
+    job.append(&number, 0.0, egui::TextFormat { font_id: FontId::proportional(size), color: number_color, ..Default::default() });
+    if !unit.is_empty() {
+        job.append(unit, size * 0.3, egui::TextFormat { font_id: FontId::proportional(size), color: UNIT_TEXT, ..Default::default() });
+    }
+    ui.label(job)
+}
+
+/// A label that ends in an ellipsis when it does not fit, with the full text on hover.
+pub fn truncated_label(ui: &mut egui::Ui, text: egui::RichText, full: &str) -> egui::Response {
+    ui.add(egui::Label::new(text).truncate()).on_hover_text(full)
+}
+
+/// A Properties section: a full-width strip a step lighter than the panel, with a chevron and label.
+pub fn section(ui: &mut egui::Ui, title: &str, default_open: bool, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.make_persistent_id(("section", title));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let open = state.is_open();
+    let strip = egui::Frame::NONE.fill(BG_SECTION_STRIP).inner_margin(Margin::symmetric(4, 3)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(if open { "⏷" } else { "⏵" }).color(TEXT_MUTED).size(10.0));
+            ui.label(egui::RichText::new(title).color(TEXT_PRIMARY).strong());
+        });
+    });
+    let header = strip.response.interact(egui::Sense::click());
+    header.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, title));
+    ui.ctx().accesskit_node_builder(header.id, |node| node.set_expanded(open));
+    if header.clicked() {
+        state.toggle(ui);
+    }
+    state.store(ui.ctx());
+    if open {
+        egui::Frame::NONE.inner_margin(Margin { left: 10, right: 2, top: 2, bottom: 4 }).show(ui, add_contents);
+    }
+}
+
+/// A pill-shaped outline text button; `default` gives the dialog's confirm button a brighter border.
+pub fn pill(ui: &mut egui::Ui, label: &str, default: bool) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).color(TEXT_PRIMARY))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0_f32, if default { BORDER_PILL_DEFAULT } else { BORDER_PILL }))
+            .corner_radius(CornerRadius::same(14)),
+    )
+}
+
 pub fn pill_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(
         egui::Button::new(egui::RichText::new(label).color(TEXT_PRIMARY).size(12.0))
@@ -152,4 +250,18 @@ pub fn pill_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
             .corner_radius(CornerRadius::same(14))
             .min_size(egui::vec2(110.0, 26.0)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thousands_are_grouped_and_signs_decimals_and_short_numbers_kept() {
+        assert_eq!(group_thousands("1920"), "1,920");
+        assert_eq!(group_thousands("1234567.25"), "1,234,567.25");
+        assert_eq!(group_thousands("-12000"), "-12,000");
+        assert_eq!(group_thousands("999"), "999");
+        assert_eq!(group_thousands("NaN"), "NaN");
+    }
 }
