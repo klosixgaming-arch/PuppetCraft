@@ -14,7 +14,7 @@ use puppetcraft_rig::{
 use crate::shortcuts::{self, Action};
 use crate::theme;
 use crate::transport_bar;
-use crate::workspace::{PanelId, WorkspaceKind};
+use crate::workspace::{DockRequest, PanelId, WorkspaceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlsSubTab {
@@ -66,6 +66,8 @@ pub struct PanelState {
     pub status_message: Option<String>,
     /// The dock panel under the pointer, for the maximize shortcut and the hover outline.
     pub hovered_panel: Option<PanelId>,
+    /// Requests from panel menus, applied to the dock after it draws.
+    pub dock_requests: Vec<DockRequest>,
 }
 
 impl Default for PanelState {
@@ -112,6 +114,7 @@ impl Default for PanelState {
             ],
             status_message: None,
             hovered_panel: None,
+            dock_requests: Vec::new(),
         }
     }
 }
@@ -126,6 +129,27 @@ pub struct StudioTabViewer<'a> {
 
 impl TabViewer for StudioTabViewer<'_> {
     type Tab = PanelId;
+
+    /// The panel menu, opened by right-clicking a panel's tab.
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab, _surface: egui_dock::SurfaceIndex, _node: egui_dock::NodeIndex) {
+        for (label, request) in [
+            ("Close Panel", DockRequest::Close(*tab)),
+            ("Undock Panel", DockRequest::Undock(*tab)),
+            ("Close Other Panels in This Group", DockRequest::CloseOthers(*tab)),
+        ] {
+            if ui.button(label).clicked() {
+                self.state.dock_requests.push(request);
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
+        if response.hovered() {
+            self.state.hovered_panel = Some(*tab);
+        }
+        let _ = response.clone().on_hover_text(format!("{} (right-click for the panel menu)", tab.title()));
+    }
 
     fn title(&mut self, tab: &mut Self::Tab) -> WidgetText {
         let puppet_name = self.active_puppet_name();

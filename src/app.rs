@@ -10,7 +10,7 @@ use crate::menu::{self, MenuAction, MenuSettings};
 use crate::panels::{PanelState, StudioTabViewer};
 use crate::shortcuts::{self, Action};
 use crate::theme;
-use crate::workspace::{WorkspaceKind, WorkspaceManager};
+use crate::workspace::{WorkspaceError, WorkspaceKind, WorkspaceManager};
 
 pub const RELEASE_STAGE: &str = "early alpha";
 
@@ -59,6 +59,8 @@ pub struct PuppetCraftApp {
     ui_scale: f32,
     show_about: bool,
     theme_applied: bool,
+    /// Name being typed for "Save as New Workspace".
+    workspace_name_dialog: Option<String>,
     /// Wall-clock time (`egui::InputState::time`) of the last playback tick while playing.
     last_playback_tick: Option<f64>,
 }
@@ -79,6 +81,7 @@ impl Default for PuppetCraftApp {
             ui_scale: 1.0,
             show_about: false,
             theme_applied: false,
+            workspace_name_dialog: None,
             last_playback_tick: None,
         }
     }
@@ -129,8 +132,23 @@ impl PuppetCraftApp {
                     let _ = self.session.execute("edit.redo", &serde_json::json!({}));
                 }
                 MenuAction::SwitchWorkspace(kind) => {
-                    self.workspaces.active = kind;
+                    self.workspaces.switch_to(kind);
                 }
+                MenuAction::SwitchCustomWorkspace(index) => {
+                    self.workspaces.switch_to_custom(index);
+                }
+                MenuAction::SaveWorkspace => {
+                    self.workspaces.save_active();
+                    self.panel_state.status_message =
+                        Some("Saved this layout into the workspace (for this session; layouts are not stored between sessions yet).".to_owned());
+                }
+                MenuAction::SaveWorkspaceAsDialog => {
+                    self.workspace_name_dialog = Some(String::new());
+                }
+                MenuAction::DeleteWorkspace => match self.workspaces.delete_active() {
+                    Ok(name) => self.panel_state.status_message = Some(format!("Deleted workspace \"{name}\".")),
+                    Err(_) => self.panel_state.status_message = Some("Built-in workspaces cannot be deleted.".to_owned()),
+                },
                 MenuAction::ResetWorkspace => {
                     self.workspaces.reset_active();
                     self.panel_state.status_message = Some(format!("Reset \"{}\" workspace layout.", self.workspaces.active.label()));
@@ -355,7 +373,9 @@ impl eframe::App for PuppetCraftApp {
         egui::TopBottomPanel::top("top_menu_bar").frame(egui::Frame::NONE.fill(theme::BG_SUBHEADER).inner_margin(Margin::symmetric(6, 2))).show(
             ctx,
             |ui| {
-                menu::draw_menu_bar(ui, self.workspaces.active, &open_panels, &mut self.menu_settings, &mut menu_actions);
+                let custom = self.workspaces.custom_names();
+                let workspace_menu = menu::WorkspaceMenu { custom: &custom, active_custom: self.workspaces.active_custom() };
+                menu::draw_menu_bar(ui, self.workspaces.active, &workspace_menu, &open_panels, &mut self.menu_settings, &mut menu_actions);
             },
         );
 
@@ -402,6 +422,11 @@ impl eframe::App for PuppetCraftApp {
                         state: &mut self.panel_state,
                     };
                     DockArea::new(dock_state).style(dock_style).show_inside(ui, &mut viewer);
+                }
+                // Panel-menu requests apply after the dock has drawn; an undocked panel opens over the work area.
+                let window = ui.max_rect().shrink(ui.max_rect().width().min(ui.max_rect().height()) * 0.2);
+                for request in std::mem::take(&mut self.panel_state.dock_requests) {
+                    self.workspaces.apply(request, window);
                 }
             }
         });
@@ -486,6 +511,39 @@ impl eframe::App for PuppetCraftApp {
                 }
             });
             self.show_preferences = open;
+        }
+
+        if let Some(mut name) = self.workspace_name_dialog.take() {
+            let mut keep_open = true;
+            egui::Window::new("Save as New Workspace").collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label("Name:");
+                let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0));
+                field.request_focus();
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() || enter {
+                        match self.workspaces.save_as_new(&name) {
+                            Ok(()) => {
+                                self.panel_state.status_message = Some(format!("Saved workspace \"{}\" for this session.", name.trim()));
+                                keep_open = false;
+                            }
+                            Err(WorkspaceError::EmptyName) => self.panel_state.status_message = Some("Type a name for the workspace.".to_owned()),
+                            Err(WorkspaceError::NameTaken) => {
+                                self.panel_state.status_message = Some("A workspace with that name already exists.".to_owned())
+                            }
+                            Err(WorkspaceError::BuiltIn) => {
+                                self.panel_state.status_message = Some("The home screen has no layout to save.".to_owned())
+                            }
+                        }
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        keep_open = false;
+                    }
+                });
+            });
+            if keep_open {
+                self.workspace_name_dialog = Some(name);
+            }
         }
 
         if self.show_about {
