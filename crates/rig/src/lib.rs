@@ -3,6 +3,7 @@ pub mod ik;
 pub mod import;
 pub mod physics;
 pub mod pick;
+pub mod tree;
 pub mod triggers;
 pub mod walk;
 
