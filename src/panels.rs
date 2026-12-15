@@ -43,6 +43,8 @@ pub struct PanelState {
     pub properties_search: String,
     pub timeline_search: String,
     pub project_sort: Sort,
+    /// Nothing was picked in the project list: Properties stays empty (no scene fallback).
+    pub properties_blank: bool,
     pub controls_sub_tab: ControlsSubTab,
     pub active_rig_tool: RigTool,
     pub recording: bool,
@@ -77,6 +79,7 @@ impl Default for PanelState {
             properties_search: String::new(),
             timeline_search: String::new(),
             project_sort: Sort::default(),
+            properties_blank: false,
             controls_sub_tab: ControlsSubTab::Perform,
             active_rig_tool: RigTool::Select,
             recording: false,
@@ -240,16 +243,31 @@ impl StudioTabViewer<'_> {
                 }
             }
 
+            // Clicking empty space under the rows selects nothing and leaves Properties blank.
+            let empty = ui.allocate_response(
+                egui::vec2(ui.available_width(), (ui.available_height() - theme::PROJECT_STRIP_HEIGHT).max(0.0)),
+                egui::Sense::click(),
+            );
+            if empty.clicked() {
+                pick = Some(Selection::None);
+                self.state.properties_blank = true;
+            }
+
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.horizontal(|ui| {
-                    if ui.small_button("🎬").on_hover_text("Add to New Scene (not yet implemented)").clicked() {
-                        self.state.status_message = Some("Add to New Scene is not yet implemented.".to_owned());
-                    }
-                    if ui.small_button("📁").on_hover_text("New Folder (not yet implemented)").clicked() {
-                        self.state.status_message = Some("New Folder is not yet implemented.".to_owned());
-                    }
-                    if ui.small_button("🗑").on_hover_text("Delete Item (not yet implemented)").clicked() {
-                        self.state.status_message = Some("Delete Item is not yet implemented.".to_owned());
+                    // Bare icon buttons; each says what it does, and those not built yet say so.
+                    for (glyph, tip, message) in [
+                        ("🎬", "New Scene from Selection (not implemented yet)", "Making a scene from the selection is not implemented yet."),
+                        ("📁", "New Folder (not implemented yet)", "Project folders are not implemented yet."),
+                        (
+                            "✎",
+                            "Edit Original Artwork (Ctrl+E) (not implemented yet)",
+                            "Opening the original artwork in its editor is not implemented yet.",
+                        ),
+                    ] {
+                        if ui.add(egui::Button::new(glyph).frame(false)).on_hover_text(tip).clicked() {
+                            self.state.status_message = Some(message.to_owned());
+                        }
                     }
                 });
                 ui.separator();
@@ -979,6 +997,7 @@ impl StudioTabViewer<'_> {
             // A click on empty lane space selects nothing.
             if !any_bar_hovered && ui.rect_contains_pointer(lanes) && ui.input(|i| i.pointer.primary_clicked()) {
                 commands.push(("selection.clear", serde_json::json!({})));
+                self.state.properties_blank = false;
             }
 
             // Playhead: a line over rulers and lanes, with a pentagon head on the rulers.
@@ -1081,6 +1100,12 @@ impl StudioTabViewer<'_> {
     fn draw_properties_panel(&mut self, ui: &mut egui::Ui) {
         // Record and Stream follow the selection: nothing selected shows the scene;
         // a puppet, or a take (which belongs to the scene's puppet), shows the puppet view below.
+        if *self.session.selection() != Selection::None {
+            self.state.properties_blank = false;
+        }
+        if self.state.properties_blank && *self.session.selection() == Selection::None {
+            return;
+        }
         if self.workspace != WorkspaceKind::Rig && *self.session.selection() == Selection::None {
             if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
                 egui::Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {

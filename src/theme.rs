@@ -24,6 +24,8 @@ pub const TAKE_BLUE: Color32 = Color32::from_rgb(0x2C, 0x99, 0xEB);
 pub const TAKE_SLATE: Color32 = Color32::from_rgb(0x6D, 0x7A, 0x85);
 pub const TAKE_OLIVE: Color32 = Color32::from_rgb(0x5E, 0x7D, 0x4E);
 pub const TAKE_TEAL: Color32 = Color32::from_rgb(0x2E, 0x7A, 0x7B);
+/// Height kept for the project list's bottom button strip.
+pub const PROJECT_STRIP_HEIGHT: f32 = 34.0;
 
 /// Transport bar under the stage.
 pub const TRANSPORT_BAR_HEIGHT: f32 = 48.0;
