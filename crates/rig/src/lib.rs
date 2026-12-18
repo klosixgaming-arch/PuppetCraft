@@ -1,3 +1,4 @@
+pub mod behaviors;
 pub mod deform;
 pub mod diagnostics;
 pub mod ik;
