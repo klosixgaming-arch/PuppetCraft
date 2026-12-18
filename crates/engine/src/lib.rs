@@ -508,9 +508,8 @@ impl Session {
                 let fps = self.document.scenes.get(self.document.active_scene).map_or(24, |s| s.fps.round().clamp(1.0, 120.0) as u16);
                 let out_path = Path::new(path_str);
                 self.access.check_write(out_path)?;
-                let frames: Vec<_> = (start..=end)
-                    .map(|f| render_frame(&self.document, &self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral)))
-                    .collect();
+                let frames: Vec<_> =
+                    (start..=end).map(|f| render_frame(&self.document, &self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral))).collect();
                 let bytes = encode_apng(&frames, fps, 0);
                 std::fs::write(out_path, &bytes)?;
                 Ok(serde_json::json!({ "ok": true, "frames": frames.len(), "bytes": bytes.len() }))
@@ -523,9 +522,8 @@ impl Session {
                 let delay_cs = (100.0 / fps).round().clamp(2.0, 100.0) as u16;
                 let out_path = Path::new(path_str);
                 self.access.check_write(out_path)?;
-                let frames: Vec<_> = (start..=end)
-                    .map(|f| render_frame(&self.document, &self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral)))
-                    .collect();
+                let frames: Vec<_> =
+                    (start..=end).map(|f| render_frame(&self.document, &self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral))).collect();
                 let bytes = encode_gif(&frames, delay_cs, 0);
                 std::fs::write(out_path, &bytes)?;
                 Ok(serde_json::json!({ "ok": true, "frames": frames.len(), "bytes": bytes.len() }))
