@@ -109,10 +109,8 @@ impl TimelineToolsPanel {
                             *status_out = Some("Sequenced Lip Sync takes.".to_owned());
                         }
                     }
-                    if ui.button("Merge Takes").clicked() {
-                        if session.execute("timeline.merge_takes", &serde_json::json!({})).is_ok() {
-                            *status_out = Some("Merged unlocked Lip Sync takes.".to_owned());
-                        }
+                    if ui.button("Merge Takes").clicked() && session.execute("timeline.merge_takes", &serde_json::json!({})).is_ok() {
+                        *status_out = Some("Merged unlocked Lip Sync takes.".to_owned());
                     }
                 });
             },
