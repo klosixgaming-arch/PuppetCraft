@@ -476,7 +476,7 @@ impl Session {
                 self.access.check_write(&atlas_path)?;
                 let mut frames = Vec::new();
                 for f in start..=end {
-                    let eval = self.document.evaluate_frame(f);
+                    let eval = self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral);
                     frames.push(render_frame(&self.document, &eval));
                 }
                 let sheet = pack_sprite_sheet(&frames, cols);

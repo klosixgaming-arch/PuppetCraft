@@ -120,7 +120,7 @@ fn stress_timeline_500_takes_and_replays() {
 #[test]
 fn stress_render_exporters_camera_curves_audio_and_batch() {
     let doc = Document::sample();
-    let eval = doc.evaluate_frame(0);
+    let eval = doc.evaluate(0, puppetcraft_capture::FacePose::neutral(), puppetcraft_lipsync::Viseme::Neutral);
     let fb = render_frame(&doc, &eval);
     let thumb = fb.scale_bilinear(32, 18);
     assert!(!encode_ppm(&thumb).is_empty());
