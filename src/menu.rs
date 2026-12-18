@@ -1,5 +1,6 @@
 use eframe::egui;
 
+use crate::shortcuts::{self, Action};
 use crate::theme;
 use crate::workspace::{PanelId, WorkspaceKind};
 
@@ -42,7 +43,11 @@ pub enum MenuAction {
     Undo,
     Redo,
     SwitchWorkspace(WorkspaceKind),
+    SwitchCustomWorkspace(usize),
     ResetWorkspace,
+    SaveWorkspace,
+    SaveWorkspaceAsDialog,
+    DeleteWorkspace,
     TogglePanel(PanelId),
     ShowShortcuts,
     ShowPreferences,
@@ -51,9 +56,16 @@ pub enum MenuAction {
     Stub(&'static str),
 }
 
+/// What the Window > Workspace menu lists besides the built-in workspaces.
+pub struct WorkspaceMenu<'a> {
+    pub custom: &'a [&'a str],
+    pub active_custom: Option<usize>,
+}
+
 pub fn draw_menu_bar(
     ui: &mut egui::Ui,
     active_workspace: WorkspaceKind,
+    workspaces: &WorkspaceMenu<'_>,
     open_panels: &[PanelId],
     settings: &mut MenuSettings,
     actions: &mut Vec<MenuAction>,
@@ -266,28 +278,43 @@ pub fn draw_menu_bar(
             ui.set_min_width(240.0);
             ui.menu_button("Workspace", |ui| {
                 ui.set_min_width(250.0);
-                for (kind, shortcut) in [
-                    (WorkspaceKind::Home, "Alt+Shift+1"),
-                    (WorkspaceKind::Rig, "Alt+Shift+2"),
-                    (WorkspaceKind::Record, "Alt+Shift+3"),
-                    (WorkspaceKind::Stream, "Alt+Shift+4"),
-                ] {
-                    let prefix = if active_workspace == kind { "✓ " } else { "   " };
-                    let label = format!("{prefix}{}", kind.label());
-                    if shortcut_item(ui, &label, shortcut, true) {
+                // Keys come from the shortcut table, in the platform's form.
+                for kind in [WorkspaceKind::Home, WorkspaceKind::Rig, WorkspaceKind::Record, WorkspaceKind::Stream] {
+                    let current = active_workspace == kind && workspaces.active_custom.is_none();
+                    let shortcut = shortcuts::binding(Action::Workspace(kind)).map(|b| ui.ctx().format_shortcut(&b.shortcut)).unwrap_or_default();
+                    if checked_item(ui, current, kind.label(), &shortcut) {
                         actions.push(MenuAction::SwitchWorkspace(kind));
                         ui.close_menu();
                     }
                 }
+                for (index, name) in workspaces.custom.iter().enumerate() {
+                    if checked_item(ui, workspaces.active_custom == Some(index), name, "") {
+                        actions.push(MenuAction::SwitchCustomWorkspace(index));
+                        ui.close_menu();
+                    }
+                }
                 ui.separator();
-                let reset_label = format!("Reset \"{}\"...", active_workspace.label());
-                if shortcut_item(ui, &reset_label, "", true) {
+                let has_layout = active_workspace != WorkspaceKind::Home;
+                if shortcut_item(ui, "Reset to Saved Layout", "", has_layout) {
                     actions.push(MenuAction::ResetWorkspace);
                     ui.close_menu();
                 }
-                stub_item(ui, "Save Changes to this Workspace", "", true, actions);
-                stub_item(ui, "Save as New Workspace...", "", true, actions);
-                stub_item(ui, "Delete Workspace...", "", false, actions);
+                if shortcut_item(ui, "Save Changes to this Workspace", "", has_layout) {
+                    actions.push(MenuAction::SaveWorkspace);
+                    ui.close_menu();
+                }
+                if shortcut_item(ui, "Save as New Workspace...", "", has_layout) {
+                    actions.push(MenuAction::SaveWorkspaceAsDialog);
+                    ui.close_menu();
+                }
+                // Built-in workspaces cannot be deleted.
+                let delete = ui
+                    .add_enabled(workspaces.active_custom.is_some(), egui::Button::new("Delete Workspace"))
+                    .on_disabled_hover_text("Built-in workspaces cannot be deleted.");
+                if delete.clicked() {
+                    actions.push(MenuAction::DeleteWorkspace);
+                    ui.close_menu();
+                }
             });
             ui.separator();
             for panel in PanelId::ALL {
@@ -337,6 +364,17 @@ fn stub_item(ui: &mut egui::Ui, label: &'static str, shortcut: &str, enabled: bo
         actions.push(MenuAction::Stub(label));
         ui.close_menu();
     }
+}
+
+/// A menu item with a check mark when `checked`, reported to assistive technology as checked.
+fn checked_item(ui: &mut egui::Ui, checked: bool, label: &str, shortcut: &str) -> bool {
+    let mut button = egui::Button::new(format!("{}{label}", if checked { "✓ " } else { "   " }));
+    if !shortcut.is_empty() {
+        button = button.shortcut_text(shortcut);
+    }
+    let response = ui.add(button);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, checked, label));
+    response.clicked()
 }
 
 fn shortcut_item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {

@@ -1,15 +1,21 @@
+pub mod behavior;
 pub mod behaviors;
+pub mod blink;
 pub mod deform;
 pub mod diagnostics;
 pub mod ik;
 pub mod import;
+pub mod issues;
 pub mod physics;
+pub mod pick;
+pub mod tree;
 pub mod triggers;
 pub mod walk;
 
+pub use blink::blink_coverage;
 pub use deform::{PinControl, deform_mesh_with_pins};
 pub use diagnostics::{DiagnosticSeverity, RigDiagnostic, validate_puppet};
-pub use ik::{IkSolution, solve_two_bone_ik};
+pub use ik::{IkSolution, ease_progress, solve_two_bone_ik};
 pub use physics::{BreathingParams, DangleSpring};
 use puppetcraft_geom::{Rect, Transform2D, Vec2};
 use serde::{Deserialize, Serialize};
@@ -178,6 +184,8 @@ pub struct Puppet {
     #[serde(default)]
     pub swap_sets: Vec<SwapSet>,
     pub root: PuppetLayer,
+    #[serde(default)]
+    pub behaviors: Vec<behavior::Behavior>,
 }
 
 impl Puppet {
@@ -237,6 +245,7 @@ impl Puppet {
             mesh_options: MeshOptions::default(),
             swap_sets: vec![default_swap_set],
             root,
+            behaviors: behavior::default_behaviors(),
         }
     }
 }

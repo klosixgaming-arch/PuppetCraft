@@ -3,7 +3,9 @@ pub mod bundle;
 pub mod i18n;
 pub mod macro_runner;
 pub mod recent;
+pub mod selection;
 pub mod stream_server;
+pub mod transport;
 
 #[cfg(test)]
 mod audit_tests;
@@ -18,10 +20,14 @@ use puppetcraft_lipsync::{
     LipSyncError, Viseme, compute_head_motion_from_speech, compute_viseme_track, decode_audio_auto, parse_subtitles, viseme_track_from_cues,
 };
 use puppetcraft_render::{encode_apng, encode_gif, encode_png, pack_sprite_sheet, render_frame};
+use puppetcraft_rig::Puppet;
+use puppetcraft_rig::behavior::{Behavior, BehaviorKind, ParamInput, default_behavior};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use puppetcraft_rig::validate_puppet;
+use selection::Selection;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use transport::{MAX_SPEED, MIN_SPEED, Timecode, Transport};
 
 const PROJECT_FORMAT_VERSION: u32 = 1;
 
@@ -47,6 +53,14 @@ pub enum EngineError {
     LipSync(#[from] LipSyncError),
     #[error("unsupported project format version: {0}")]
     UnsupportedProjectVersion(u32),
+    #[error("camera failure: {0}")]
+    Camera(String),
+    #[error("invalid argument for {command}: {reason}")]
+    InvalidArgument { command: String, reason: String },
+    #[error("{0} needs an active scene, and the document has none")]
+    NoActiveScene(String),
+    #[error("{command}: {what} not found")]
+    NotFound { command: String, what: String },
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
 }
@@ -111,6 +125,8 @@ pub struct CommandSpec {
 pub struct Session {
     pub document: Document,
     pub access: AccessPolicy,
+    transport: Transport,
+    selection: Selection,
     undo_stack: Vec<Document>,
     redo_stack: Vec<Document>,
 }
@@ -124,7 +140,26 @@ impl Default for Session {
 impl Session {
     #[must_use]
     pub fn new(document: Document) -> Self {
-        Self { document, access: AccessPolicy::default(), undo_stack: Vec::new(), redo_stack: Vec::new() }
+        Self {
+            document,
+            access: AccessPolicy::default(),
+            transport: Transport::default(),
+            selection: Selection::None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    /// The selected puppet or take, if any. Change it with the `selection.*` commands.
+    #[must_use]
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Play/stop state, playhead and speed. Change it with the `transport.*` commands.
+    #[must_use]
+    pub fn transport(&self) -> &Transport {
+        &self.transport
     }
 
     #[must_use]
@@ -267,6 +302,11 @@ impl Session {
                 description: "Add a new empty scene and switch to it.".to_owned(),
             },
             CommandSpec {
+                id: "scene.set_fps".to_owned(),
+                label: "Set Scene Frame Rate".to_owned(),
+                description: "Set the active scene's {\"fps\": n}, between 1 and 240. Undoable; setting the current rate records nothing.".to_owned(),
+            },
+            CommandSpec {
                 id: "scene.snapshot".to_owned(),
                 label: "Take Snapshot".to_owned(),
                 description: "Render a scene frame to PNG through the CPU oracle renderer.".to_owned(),
@@ -288,6 +328,92 @@ impl Session {
             },
             CommandSpec { id: "edit.undo".to_owned(), label: "Undo".to_owned(), description: "Revert the last document edit.".to_owned() },
             CommandSpec { id: "edit.redo".to_owned(), label: "Redo".to_owned(), description: "Reapply the last undone edit.".to_owned() },
+            CommandSpec {
+                id: "selection.select_take".to_owned(),
+                label: "Select Take".to_owned(),
+                description: "Select {\"take\": id} on the active scene's timeline, replacing the selection.".to_owned(),
+            },
+            CommandSpec {
+                id: "selection.select_puppet".to_owned(),
+                label: "Select Puppet".to_owned(),
+                description: "Select {\"puppet\": id} in the active scene, replacing the selection.".to_owned(),
+            },
+            CommandSpec {
+                id: "selection.select_layer".to_owned(),
+                label: "Select Layer".to_owned(),
+                description: "Select {\"layer\": id}, a layer or group of a puppet in the active scene, replacing the selection.".to_owned(),
+            },
+            CommandSpec {
+                id: "selection.clear".to_owned(),
+                label: "Clear Selection".to_owned(),
+                description: "Select nothing; Properties then shows the scene.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.toggle_play".to_owned(),
+                label: "Play/Stop".to_owned(),
+                description: "Start playback if stopped, stop it if playing. The playhead stays where it is.".to_owned(),
+            },
+            CommandSpec { id: "transport.play".to_owned(), label: "Play".to_owned(), description: "Start playback from the playhead.".to_owned() },
+            CommandSpec {
+                id: "transport.stop".to_owned(),
+                label: "Stop".to_owned(),
+                description: "Stop playback, leaving the playhead where it is.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.go_to_start".to_owned(),
+                label: "Go to Start".to_owned(),
+                description: "Move the playhead to the first frame.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.previous_frame".to_owned(),
+                label: "Previous Frame".to_owned(),
+                description: "Move the playhead back one frame, stopping at the first frame.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.next_frame".to_owned(),
+                label: "Next Frame".to_owned(),
+                description: "Move the playhead forward one frame, stopping at the scene's last frame.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.set_frame".to_owned(),
+                label: "Set Playhead".to_owned(),
+                description: "Move the playhead to {\"frame\": n}, rounded to a whole frame and kept inside the scene.".to_owned(),
+            },
+            CommandSpec {
+                id: "transport.set_speed".to_owned(),
+                label: "Set Playback Speed".to_owned(),
+                description: format!("Set playback speed to {{\"speed\": x}} times real time, kept within {MIN_SPEED}..={MAX_SPEED}."),
+            },
+            CommandSpec {
+                id: "transport.advance".to_owned(),
+                label: "Advance Playback".to_owned(),
+                description: "While playing, move the playhead by {\"seconds\": t} of elapsed time at the scene rate and speed, looping inside the work area (or the scene) and stopping on a stop marker.".to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.set_enabled".to_owned(),
+                label: "Turn Behavior On or Off".to_owned(),
+                description: "Set {\"behavior\": id, \"enabled\": bool} on {\"puppet\": id} (default: the scene's first puppet). Undoable."
+                    .to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.set_armed".to_owned(),
+                label: "Arm Behavior for Recording".to_owned(),
+                description:
+                    "Set {\"armed\": bool} on one {\"input\": id} of {\"behavior\": id}, or on all its inputs when no input is given. Undoable."
+                        .to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.set_param".to_owned(),
+                label: "Set Behavior Parameter".to_owned(),
+                description:
+                    "Set {\"param\": id} of {\"behavior\": id} to {\"value\": bool, number, or a choice's text}. Numbers are kept in range. Undoable."
+                        .to_owned(),
+            },
+            CommandSpec {
+                id: "behavior.remove_all".to_owned(),
+                label: "Remove All Behaviors".to_owned(),
+                description: "Remove every behavior from the puppet. Undoable.".to_owned(),
+            },
         ]
     }
 
@@ -296,6 +422,8 @@ impl Session {
             "doc.new" => {
                 self.push_undo();
                 self.document = Document::sample();
+                self.transport = Transport::default();
+                self.keep_playhead_in_scene();
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title }))
             }
             "doc.rename" => {
@@ -324,6 +452,7 @@ impl Session {
                 }
                 self.push_undo();
                 self.document = envelope.document;
+                self.keep_playhead_in_scene();
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title, "scenes": self.document.scenes.len() }))
             }
             "autosave.write" => {
@@ -598,7 +727,27 @@ impl Session {
                     timeline: Timeline::default(),
                 });
                 self.document.active_scene = self.document.scenes.len() - 1;
+                self.keep_playhead_in_scene();
                 Ok(serde_json::json!({ "ok": true, "scene_index": self.document.active_scene, "name": name }))
+            }
+            "scene.set_fps" => {
+                let fps = args.get("fps").and_then(serde_json::Value::as_f64).filter(|f| f.is_finite() && (1.0..=240.0).contains(f));
+                let fps = fps.ok_or_else(|| invalid("scene.set_fps", "expected a frame rate between 1 and 240 in \"fps\""))? as f32;
+                let active = self.document.active_scene;
+                let current = self
+                    .document
+                    .scenes
+                    .get(active)
+                    .map(|scene| scene.fps)
+                    .ok_or_else(|| EngineError::NotFound { command: "scene.set_fps".to_owned(), what: "an active scene".to_owned() })?;
+                let changed = current != fps;
+                if changed {
+                    self.push_undo();
+                    if let Some(scene) = self.document.scenes.get_mut(active) {
+                        scene.fps = fps;
+                    }
+                }
+                Ok(serde_json::json!({ "ok": true, "fps": fps, "changed": changed }))
             }
             "scene.snapshot" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
@@ -716,6 +865,7 @@ impl Session {
                 if let Some(prev) = self.undo_stack.pop() {
                     let current = std::mem::replace(&mut self.document, prev);
                     self.redo_stack.push(current);
+                    self.keep_playhead_in_scene();
                     Ok(serde_json::json!({ "ok": true, "undone": true }))
                 } else {
                     Ok(serde_json::json!({ "ok": true, "undone": false }))
@@ -725,19 +875,274 @@ impl Session {
                 if let Some(next) = self.redo_stack.pop() {
                     let current = std::mem::replace(&mut self.document, next);
                     self.undo_stack.push(current);
+                    self.keep_playhead_in_scene();
                     Ok(serde_json::json!({ "ok": true, "redone": true }))
                 } else {
                     Ok(serde_json::json!({ "ok": true, "redone": false }))
                 }
             }
+            id if id.starts_with("transport.") => self.execute_transport(id, args),
+            id if id.starts_with("selection.") => self.execute_selection(id, args),
+            "behavior.add" | "behavior.remove_all" => self.execute_puppet_behaviors(command_id, args),
+            id if id.starts_with("behavior.") => self.execute_behavior(command_id, args),
             other => Err(EngineError::UnknownCommand(other.to_owned())),
         }
+    }
+
+    /// Transport commands change playback state, not the document, so they never touch undo history.
+    fn execute_transport(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let scene = self.document.scenes.get(self.document.active_scene).ok_or_else(|| EngineError::NoActiveScene(command_id.to_owned()))?;
+        let (fps, duration, timeline) = (scene.fps, scene.timeline.duration_frames, &scene.timeline);
+        let transport = &mut self.transport;
+        match command_id {
+            "transport.toggle_play" => transport.set_playing(!transport.playing()),
+            "transport.play" => transport.set_playing(true),
+            "transport.stop" => transport.set_playing(false),
+            "transport.go_to_start" => transport.set_frame(0, duration),
+            "transport.previous_frame" => transport.step(-1, duration),
+            "transport.next_frame" => transport.step(1, duration),
+            "transport.set_frame" => {
+                let frame = number_arg(command_id, args, "frame")?;
+                // Negative frames land on 0; `as` saturates the rest into range.
+                transport.set_frame(frame.round().max(0.0) as u64, duration);
+            }
+            "transport.set_speed" => {
+                let speed = number_arg(command_id, args, "speed")?;
+                if !transport.set_speed(speed as f32) {
+                    return Err(invalid(command_id, "speed must be a positive number"));
+                }
+            }
+            "transport.advance" => {
+                let seconds = number_arg(command_id, args, "seconds")?;
+                if seconds < 0.0 {
+                    return Err(invalid(command_id, "seconds must not be negative"));
+                }
+                advance_on_timeline(transport, seconds, fps, timeline);
+            }
+            other => return Err(EngineError::UnknownCommand(other.to_owned())),
+        }
+        let timecode = Timecode::from_frame(transport.frame(), fps).to_string();
+        Ok(serde_json::json!({
+            "ok": true,
+            "playing": transport.playing(),
+            "frame": transport.frame(),
+            "speed": transport.speed(),
+            "timecode": timecode,
+        }))
+    }
+
+    fn active_scene(&self) -> Option<&Scene> {
+        self.document.scenes.get(self.document.active_scene)
+    }
+
+    /// Selection changes what is selected, not the document, so it is not an undo step.
+    fn execute_selection(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let id_arg = |key: &str| {
+            args.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(command_id, &format!("expected an id in \"{key}\"")))
+        };
+        let selection = match command_id {
+            "selection.select_take" => Selection::Take(id_arg("take")?),
+            "selection.select_puppet" => Selection::Puppet(id_arg("puppet")?),
+            "selection.select_layer" => Selection::Layer(id_arg("layer")?),
+            "selection.clear" => Selection::None,
+            other => return Err(EngineError::UnknownCommand(other.to_owned())),
+        };
+        if !selection.exists_in(self.active_scene()) {
+            return Err(EngineError::NotFound { command: command_id.to_owned(), what: format!("{selection:?} in the active scene") });
+        }
+        self.selection = selection;
+        Ok(serde_json::json!({ "ok": true, "selection": self.selection }))
+    }
+
+    /// After the document changed under the transport (new, open, undo, redo,
+    /// new scene), keep the playhead inside the active scene and drop a
+    /// selection whose puppet or take is gone.
+    fn keep_playhead_in_scene(&mut self) {
+        if let Some(duration) = self.active_scene().map(|scene| scene.timeline.duration_frames) {
+            self.transport.clamp_to(duration);
+        }
+        if !self.selection.exists_in(self.active_scene()) {
+            self.selection = Selection::None;
+        }
+    }
+
+    /// Applies a behaviour edit to a copy of the document, so a refused edit
+    /// changes nothing, and adds an undo step only when something changed.
+    fn execute_behavior(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let mut document = self.document.clone();
+        if command_id == "behavior.remove" {
+            let id = find_behavior_mut(&mut document, command_id, args)?.id.clone();
+            find_puppet_mut(&mut document, command_id, args)?.behaviors.retain(|b| b.id != id);
+            return Ok(self.commit_document(document));
+        }
+        let behavior = find_behavior_mut(&mut document, command_id, args)?;
+        let refused = |err: puppetcraft_rig::behavior::BehaviorError| invalid(command_id, &err.to_string());
+        match command_id {
+            "behavior.reset_param" => {
+                let param = args
+                    .get("param")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| invalid(command_id, "expected a parameter id in \"param\""))?;
+                behavior.reset_param(param).map_err(refused)?;
+            }
+            "behavior.rename" => {
+                let name = args.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+                name.ok_or_else(|| invalid(command_id, "expected a non-empty \"name\""))?.clone_into(&mut behavior.name);
+            }
+            "behavior.set_hidden" => behavior.hidden_in_record = bool_arg(command_id, args, "hidden")?,
+            "behavior.set_default_armed" => {
+                let armed = bool_arg(command_id, args, "armed")?;
+                let input =
+                    args.get("input").and_then(serde_json::Value::as_str).ok_or_else(|| invalid(command_id, "expected an input id in \"input\""))?;
+                let found = behavior
+                    .inputs
+                    .iter_mut()
+                    .find(|i| i.id == input)
+                    .ok_or_else(|| EngineError::NotFound { command: command_id.to_owned(), what: format!("input \"{input}\"") })?;
+                found.armed_by_default = armed;
+            }
+            "behavior.set_param" => {
+                let param = args
+                    .get("param")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| invalid(command_id, "expected a parameter id in \"param\""))?;
+                let value = match args.get("value") {
+                    Some(serde_json::Value::Bool(value)) => ParamInput::Bool(*value),
+                    Some(serde_json::Value::String(text)) => ParamInput::Text(text.clone()),
+                    Some(value) => ParamInput::Number(value.as_f64().ok_or_else(|| invalid(command_id, "\"value\" must be a bool, number or text"))?),
+                    None => return Err(invalid(command_id, "expected \"value\"")),
+                };
+                behavior.set_param(param, value).map_err(refused)?;
+            }
+            "behavior.set_enabled" => behavior.enabled = bool_arg(command_id, args, "enabled")?,
+            "behavior.set_armed" => {
+                let armed = bool_arg(command_id, args, "armed")?;
+                let input = match args.get("input") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(value.as_str().ok_or_else(|| invalid(command_id, "\"input\" must be an input id"))?),
+                };
+                behavior.set_armed(input, armed).map_err(refused)?;
+            }
+            other => return Err(EngineError::UnknownCommand(other.to_owned())),
+        }
+        Ok(self.commit_document(document))
+    }
+
+    /// Takes an edited copy of the document: one undo step when it differs, none otherwise.
+    fn commit_document(&mut self, document: Document) -> serde_json::Value {
+        let changed = document != self.document;
+        if changed {
+            self.push_undo();
+            self.document = document;
+        }
+        serde_json::json!({ "ok": true, "changed": changed })
+    }
+
+    /// Adds a behaviour by kind, or removes every behaviour, on a puppet.
+    fn execute_puppet_behaviors(&mut self, command_id: &str, args: &serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let mut document = self.document.clone();
+        let puppet = find_puppet_mut(&mut document, command_id, args)?;
+        if command_id == "behavior.remove_all" {
+            puppet.behaviors.clear();
+            return Ok(self.commit_document(document));
+        }
+        let kind_id =
+            args.get("kind").and_then(serde_json::Value::as_str).ok_or_else(|| invalid(command_id, "expected a behavior kind in \"kind\""))?;
+        let kind = BehaviorKind::ALL.into_iter().find(|k| k.id() == kind_id).ok_or_else(|| invalid(command_id, "unknown behavior kind"))?;
+        let mut behavior = default_behavior(kind);
+        // A second behaviour of the same kind gets a free id.
+        let base = behavior.id.clone();
+        let mut n = 2;
+        while puppet.behaviors.iter().any(|b| b.id == behavior.id) {
+            behavior.id = format!("{base}-{n}");
+            n += 1;
+        }
+        let id = behavior.id.clone();
+        puppet.behaviors.push(behavior);
+        let mut result = self.commit_document(document);
+        result["behavior"] = serde_json::json!(id);
+        Ok(result)
     }
 
     fn push_undo(&mut self) {
         self.undo_stack.push(self.document.clone());
         self.redo_stack.clear();
     }
+}
+
+/// Advances playback the way the timeline asks: inside the work area while it
+/// is on, otherwise the whole scene; looping back to the start at the end; and
+/// stopping on the first stop marker passed.
+fn advance_on_timeline(transport: &mut Transport, seconds: f64, fps: f32, timeline: &Timeline) {
+    if !transport.playing() {
+        return;
+    }
+    let duration = timeline.duration_frames;
+    let (start, end) = if timeline.work_area.enabled {
+        (timeline.work_area.start_frame.min(duration), timeline.work_area.end_frame.min(duration))
+    } else {
+        (0, duration)
+    };
+    let end = end.max(start.saturating_add(1));
+    let before = transport.frame();
+    // One frame past the range, so reaching `end` is what loops, as frame `end - 1` still plays.
+    transport.advance(seconds, fps, end.saturating_add(1));
+    if !transport.playing() {
+        transport.set_frame(start, duration);
+        transport.set_playing(true);
+        return;
+    }
+    let after = transport.frame();
+    let stop = timeline.markers.iter().filter(|m| m.kind == MarkerKind::Stop && m.frame > before && m.frame <= after).map(|m| m.frame).min();
+    if let Some(frame) = stop {
+        transport.set_frame(frame, duration);
+        transport.set_playing(false);
+    }
+}
+
+fn number_arg(command: &str, args: &serde_json::Value, key: &str) -> Result<f64, EngineError> {
+    args.get(key)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| invalid(command, &format!("expected a number in \"{key}\"")))
+}
+
+fn find_behavior_mut<'a>(document: &'a mut Document, command: &str, args: &serde_json::Value) -> Result<&'a mut Behavior, EngineError> {
+    let behavior_id =
+        args.get("behavior").and_then(serde_json::Value::as_str).ok_or_else(|| invalid(command, "expected a behavior id in \"behavior\""))?;
+    let puppet = find_puppet_mut(document, command, args)?;
+    puppet
+        .behaviors
+        .iter_mut()
+        .find(|b| b.id == behavior_id)
+        .ok_or_else(|| EngineError::NotFound { command: command.to_owned(), what: format!("behavior \"{behavior_id}\"") })
+}
+
+/// The puppet named by `"puppet"`, or the active scene's first puppet.
+fn find_puppet_mut<'a>(document: &'a mut Document, command: &str, args: &serde_json::Value) -> Result<&'a mut Puppet, EngineError> {
+    let not_found = |what: String| EngineError::NotFound { command: command.to_owned(), what };
+    let puppet_id = match args.get("puppet") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(value.as_str().ok_or_else(|| invalid(command, "\"puppet\" must be a puppet id"))?),
+    };
+    let active = document.active_scene;
+    let scene = document.scenes.get_mut(active).ok_or_else(|| not_found("an active scene".to_owned()))?;
+    let puppet: &mut Puppet = match puppet_id {
+        Some(id) => scene.puppets.iter_mut().find(|p| p.id == id).ok_or_else(|| not_found(format!("puppet \"{id}\"")))?,
+        None => scene.puppets.first_mut().ok_or_else(|| not_found("a puppet in the active scene".to_owned()))?,
+    };
+    Ok(puppet)
+}
+
+fn bool_arg(command: &str, args: &serde_json::Value, key: &str) -> Result<bool, EngineError> {
+    args.get(key).and_then(serde_json::Value::as_bool).ok_or_else(|| invalid(command, &format!("expected true or false in \"{key}\"")))
+}
+
+fn invalid(command: &str, reason: &str) -> EngineError {
+    EngineError::InvalidArgument { command: command.to_owned(), reason: reason.to_owned() }
 }
 
 #[cfg(test)]
@@ -769,5 +1174,244 @@ mod tests {
         session.access.read_roots = vec![PathBuf::from("/allowed/read")];
         let err = session.execute("puppet.import", &serde_json::json!({ "path": "/forbidden/demo.psd" })).unwrap_err();
         assert!(matches!(err, EngineError::AccessDenied(_)));
+    }
+
+    #[test]
+    fn transport_commands_leave_undo_history_to_document_edits() {
+        let mut session = Session::default();
+        let original = session.document.title.clone();
+        session.execute("doc.rename", &serde_json::json!({ "title": "Live Puppet" })).unwrap();
+        session.execute("transport.next_frame", &serde_json::json!({})).unwrap();
+        session.execute("transport.toggle_play", &serde_json::json!({})).unwrap();
+        let frame = session.transport().frame();
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.document.title, original, "undo reverts the rename, not a transport step");
+        assert_eq!(session.transport().frame(), frame);
+        assert!(session.transport().playing());
+    }
+
+    #[test]
+    fn undoing_back_to_a_shorter_scene_keeps_the_playhead_inside_it() {
+        let mut short = Document::sample();
+        short.scenes[0].timeline.duration_frames = 10;
+        let mut session = Session::new(short);
+        session.execute("doc.new", &serde_json::json!({})).unwrap();
+        session.execute("transport.set_frame", &serde_json::json!({ "frame": u64::MAX })).unwrap();
+        assert!(session.transport().frame() >= 10);
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert!(session.transport().frame() < session.document.scenes[0].timeline.duration_frames);
+    }
+
+    #[test]
+    fn every_command_survives_hostile_arguments() {
+        let hostile = [
+            serde_json::json!(null),
+            serde_json::json!([]),
+            serde_json::json!("frame"),
+            serde_json::json!({ "frame": -1e300, "speed": -1, "seconds": -5, "title": 7 }),
+            serde_json::json!({ "frame": 1e300, "speed": 1e300, "seconds": 1e300 }),
+            serde_json::json!({ "frame": "12", "speed": "fast", "seconds": [] }),
+            serde_json::json!({ "frame": u64::MAX, "speed": 0, "seconds": 0 }),
+        ];
+        for spec in Session::commands() {
+            // Skip hardware camera commands so the generic hostile-input test does not probe real devices.
+            if matches!(spec.id.as_str(), "camera.list" | "camera.grab") {
+                continue;
+            }
+            for args in &hostile {
+                for document in [Document::sample(), Document { scenes: Vec::new(), ..Document::sample() }] {
+                    let mut session = Session::new(document);
+                    let _ = session.execute("transport.play", &serde_json::json!({}));
+                    let _ = session.execute(&spec.id, args);
+                    let duration = session.active_scene().map_or(1, |scene| scene.timeline.duration_frames);
+                    assert!(session.transport().frame() < duration.max(1), "{} with {args}", spec.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn timeline_playback_loops_in_the_work_area_and_stops_on_a_stop_marker() {
+        let mut session = Session::default();
+        let timeline = &mut session.document.scenes[0].timeline;
+        timeline.markers.clear();
+        timeline.work_area = puppetcraft_doc::WorkArea { enabled: true, start_frame: 10, end_frame: 20 };
+        let fps = f64::from(session.document.scenes[0].fps);
+        let one_frame = serde_json::json!({ "seconds": 1.5 / fps });
+
+        session.execute("transport.set_frame", &serde_json::json!({ "frame": 19 })).unwrap();
+        session.execute("transport.play", &serde_json::json!({})).unwrap();
+        session.execute("transport.advance", &one_frame).unwrap();
+        assert!(session.transport().playing(), "playback loops instead of stopping");
+        assert_eq!(session.transport().frame(), 10, "back to the work area's start");
+
+        session.document.scenes[0].timeline.add_marker(15, "stop", MarkerKind::Stop);
+        session.execute("transport.advance", &serde_json::json!({ "seconds": 8.5 / fps })).unwrap();
+        assert!(!session.transport().playing());
+        assert_eq!(session.transport().frame(), 15, "stops on the marker it passed");
+    }
+
+    fn behavior<'a>(session: &'a Session, id: &str) -> &'a Behavior {
+        session.document.scenes[0].puppets[0].behaviors.iter().find(|b| b.id == id).expect("starter behavior")
+    }
+
+    #[test]
+    fn each_behavior_edit_is_one_undo_step_and_redoes() {
+        let edits = [
+            ("behavior.set_enabled", serde_json::json!({ "behavior": "head-follow", "enabled": false })),
+            ("behavior.set_armed", serde_json::json!({ "behavior": "head-follow", "armed": false })),
+            ("behavior.set_armed", serde_json::json!({ "behavior": "head-follow", "input": "camera", "armed": false })),
+            ("behavior.set_param", serde_json::json!({ "behavior": "hand-drag", "param": "stretch", "value": 55 })),
+            ("behavior.set_param", serde_json::json!({ "behavior": "walk", "param": "move-body", "value": false })),
+        ];
+        for (command, args) in edits {
+            let id = args["behavior"].as_str().unwrap_or_default().to_owned();
+            let mut session = Session::default();
+            let before = behavior(&session, &id).clone();
+            session.execute(command, &args).unwrap();
+            let after = behavior(&session, &id).clone();
+            assert_ne!(after, before, "{command} {args}");
+            session.execute("edit.undo", &serde_json::json!({})).unwrap();
+            assert_eq!(behavior(&session, &id), &before, "undo {command} {args}");
+            session.execute("edit.redo", &serde_json::json!({})).unwrap();
+            assert_eq!(behavior(&session, &id), &after, "redo {command} {args}");
+        }
+    }
+
+    #[test]
+    fn a_behavior_edit_that_changes_nothing_adds_no_undo_step() {
+        let mut session = Session::default();
+        let original = session.document.title.clone();
+        session.execute("doc.rename", &serde_json::json!({ "title": "Live Puppet" })).unwrap();
+        let unchanged = behavior(&session, "head-follow").enabled;
+        let result = session.execute("behavior.set_enabled", &serde_json::json!({ "behavior": "head-follow", "enabled": unchanged })).unwrap();
+        assert_eq!(result["changed"], false);
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.document.title, original, "the one undo step reverted the rename");
+    }
+
+    #[test]
+    fn refused_behavior_edits_leave_the_document_and_history_alone() {
+        let junk = [
+            serde_json::json!(null),
+            serde_json::json!({ "behavior": "no-such-behavior", "enabled": true, "armed": true, "param": "stretch", "value": 1 }),
+            serde_json::json!({ "behavior": "hand-drag", "puppet": "no-such-puppet", "enabled": true, "armed": true, "param": "stretch", "value": 1 }),
+            serde_json::json!({ "behavior": "head-follow", "puppet": 7, "enabled": "yes", "armed": 1, "input": 3, "param": [], "value": {} }),
+            serde_json::json!({ "behavior": "hand-drag", "armed": true, "input": "no-such-input", "param": "stretch", "value": "loud" }),
+            serde_json::json!({ "behavior": "breathing", "armed": true, "param": "cycle", "value": true }),
+        ];
+        for command in ["behavior.set_enabled", "behavior.set_armed", "behavior.set_param"] {
+            for args in &junk {
+                let mut session = Session::default();
+                let before = session.document.clone();
+                assert!(session.execute(command, args).is_err(), "{command} {args}");
+                assert_eq!(session.document, before, "{command} {args}");
+                session.execute("edit.undo", &serde_json::json!({})).unwrap();
+                assert_eq!(session.document, before, "{command} {args} left an undo step");
+            }
+        }
+    }
+
+    #[test]
+    fn a_selection_whose_take_is_gone_after_new_or_undo_is_dropped() {
+        let mut document = Document::sample();
+        document.scenes[0].timeline.takes[0].id = "only-in-this-document".to_owned();
+        let mut session = Session::new(document);
+        session.execute("selection.select_take", &serde_json::json!({ "take": "only-in-this-document" })).unwrap();
+        session.execute("doc.new", &serde_json::json!({})).unwrap();
+        assert_eq!(session.selection(), &Selection::None, "doc.new");
+
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        session.execute("selection.select_take", &serde_json::json!({ "take": "only-in-this-document" })).unwrap();
+        session.execute("edit.redo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.selection(), &Selection::None, "redo");
+    }
+
+    #[test]
+    fn selecting_something_missing_is_refused_and_keeps_the_selection() {
+        let mut session = Session::default();
+        let take = session.document.scenes[0].timeline.takes[0].id.clone();
+        session.execute("selection.select_take", &serde_json::json!({ "take": take })).unwrap();
+        let before = session.selection().clone();
+        for (command, args) in [
+            ("selection.select_take", serde_json::json!({ "take": "no-such-take" })),
+            ("selection.select_puppet", serde_json::json!({ "puppet": "no-such-puppet" })),
+            ("selection.select_layer", serde_json::json!({ "layer": "no-such-layer" })),
+            ("selection.select_take", serde_json::json!({ "puppet": take })),
+        ] {
+            assert!(session.execute(command, &args).is_err(), "{command} {args}");
+            assert_eq!(session.selection(), &before, "{command} {args}");
+        }
+    }
+
+    #[test]
+    fn setting_the_frame_rate_is_undoable_and_the_same_rate_records_nothing() {
+        let mut session = Session::default();
+        let original = session.document.scenes[0].fps;
+        session.execute("doc.rename", &serde_json::json!({ "title": "Marker" })).unwrap();
+        session.execute("scene.set_fps", &serde_json::json!({ "fps": original })).unwrap();
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_ne!(session.document.title, "Marker", "the same rate added no undo step, so undo reverted the rename");
+        session.execute("scene.set_fps", &serde_json::json!({ "fps": original + 6.0 })).unwrap();
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.document.scenes[0].fps, original);
+        for junk in [serde_json::json!({ "fps": 0 }), serde_json::json!({ "fps": "fast" }), serde_json::json!({})] {
+            let before = session.document.clone();
+            assert!(session.execute("scene.set_fps", &junk).is_err(), "{junk}");
+            assert_eq!(session.document, before);
+        }
+    }
+
+    #[test]
+    fn each_row_menu_edit_is_one_undo_step() {
+        let edits = [
+            ("behavior.rename", serde_json::json!({ "behavior": "walk", "name": "Stroll" })),
+            ("behavior.set_hidden", serde_json::json!({ "behavior": "walk", "hidden": true })),
+            ("behavior.set_default_armed", serde_json::json!({ "behavior": "walk", "input": "arrow-keys", "armed": true })),
+            ("behavior.remove", serde_json::json!({ "behavior": "walk" })),
+            ("behavior.add", serde_json::json!({ "kind": "walk" })),
+            ("behavior.remove_all", serde_json::json!({})),
+        ];
+        for (command, args) in edits {
+            let mut session = Session::default();
+            let before = session.document.clone();
+            session.execute(command, &args).unwrap();
+            assert_ne!(session.document, before, "{command} {args}");
+            session.execute("edit.undo", &serde_json::json!({})).unwrap();
+            assert_eq!(session.document, before, "undo {command} {args}");
+        }
+    }
+
+    #[test]
+    fn resetting_a_changed_parameter_is_undoable_and_resetting_an_unchanged_one_records_nothing() {
+        let mut session = Session::default();
+        let original = session.document.clone();
+        session.execute("behavior.set_param", &serde_json::json!({ "behavior": "walk", "param": "stride", "value": 5 })).unwrap();
+        let changed = session.document.clone();
+        session.execute("behavior.reset_param", &serde_json::json!({ "behavior": "walk", "param": "stride" })).unwrap();
+        assert_eq!(session.document, original, "reset restores the default");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(session.document, changed, "the reset is one undo step");
+        session.execute("behavior.reset_param", &serde_json::json!({ "behavior": "walk", "param": "stride" })).unwrap();
+        let result = session.execute("behavior.reset_param", &serde_json::json!({ "behavior": "walk", "param": "stride" })).unwrap();
+        assert_eq!(result["changed"], false);
+    }
+
+    #[test]
+    fn adding_a_kind_twice_gives_each_its_own_id_and_bad_row_menu_input_is_refused() {
+        let mut session = Session::default();
+        let first = session.execute("behavior.add", &serde_json::json!({ "kind": "walk" })).unwrap();
+        let second = session.execute("behavior.add", &serde_json::json!({ "kind": "walk" })).unwrap();
+        assert_ne!(first["behavior"], second["behavior"]);
+        for (command, args) in [
+            ("behavior.add", serde_json::json!({ "kind": "no-such-kind" })),
+            ("behavior.rename", serde_json::json!({ "behavior": "walk", "name": "   " })),
+            ("behavior.set_default_armed", serde_json::json!({ "behavior": "walk", "input": "no-such-input", "armed": true })),
+            ("behavior.reset_param", serde_json::json!({ "behavior": "walk", "param": "body" })),
+        ] {
+            let before = session.document.clone();
+            assert!(session.execute(command, &args).is_err(), "{command} {args}");
+            assert_eq!(session.document, before);
+        }
     }
 }

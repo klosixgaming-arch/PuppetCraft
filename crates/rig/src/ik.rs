@@ -46,6 +46,17 @@ pub fn solve_two_bone_ik(root: Vec2, target: Vec2, upper_len: f32, lower_len: f3
     IkSolution { joint, end }
 }
 
+/// Smoothstep easing progress (0..=1) for a motion that should take `duration_seconds`:
+/// zero or negative duration completes at once, and elapsed time clamps at both ends.
+#[must_use]
+pub fn ease_progress(elapsed_seconds: f32, duration_seconds: f32) -> f32 {
+    if duration_seconds <= 0.0 {
+        return 1.0;
+    }
+    let t = (elapsed_seconds / duration_seconds).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +79,23 @@ mod tests {
         let sol = solve_two_bone_ik(Vec2::ZERO, Vec2::new(500.0, 0.0), 60.0, 40.0, 1.0, 0.0);
         assert!(sol.end.x <= 100.1);
         assert!(sol.joint.x.is_finite() && sol.end.y.is_finite());
+    }
+
+    #[test]
+    fn ease_progress_runs_zero_to_one_smoothly_and_clamps() {
+        assert_eq!(ease_progress(0.0, 0.2), 0.0);
+        assert_eq!(ease_progress(0.2, 0.2), 1.0);
+        assert_eq!(ease_progress(-1.0, 0.2), 0.0, "negative elapsed clamps at the start");
+        assert_eq!(ease_progress(5.0, 0.2), 1.0, "overshoot clamps at the end");
+        assert_eq!(ease_progress(0.1, 0.0), 1.0, "zero duration completes at once");
+
+        let mut previous = -1.0_f32;
+        for step in 0..=10 {
+            let progress = ease_progress(step as f32 * 0.02, 0.2);
+            assert!(progress >= previous, "progress never decreases at step {step}");
+            previous = progress;
+        }
+        let midpoint = ease_progress(0.1, 0.2);
+        assert!(midpoint > 0.4 && midpoint < 0.6, "smoothstep sits near the middle at half time: {midpoint}");
     }
 }
