@@ -498,9 +498,10 @@ impl eframe::App for PuppetCraftApp {
                     Err(err) => self.panel_state.status_message = Some(format!("{cmd_id}: {err}")),
                 },
                 PaletteOutcome::SetTheme(preset) => {
-                    self.theme_preset = preset;
-                    theme_file::apply_preset(ctx, preset);
-                    self.panel_state.status_message = Some(format!("Switched theme to {}.", preset.label()));
+                    let tf = theme_file::ThemeFile::from_preset(preset);
+                    tf.apply(ctx);
+                    self.theme_preset = tf.preset;
+                    self.panel_state.status_message = Some(format!("Switched theme to {}.", tf.name));
                 }
             }
         }

@@ -33,32 +33,50 @@ pub struct ThemeFile {
 
 impl Default for ThemeFile {
     fn default() -> Self {
-        Self { name: ThemePreset::DarkStudio.label().to_owned(), preset: ThemePreset::DarkStudio, accent_rgb: [0x26, 0x80, 0xEB] }
+        Self::from_preset(ThemePreset::DarkStudio)
     }
 }
 
-pub fn apply_preset(ctx: &egui::Context, preset: ThemePreset) {
-    match preset {
-        ThemePreset::DarkStudio => theme::apply_studio_theme(ctx),
-        ThemePreset::HighContrastDark => {
-            theme::apply_studio_theme(ctx);
-            let mut style = (*ctx.style()).clone();
-            style.visuals.override_text_color = Some(Color32::WHITE);
-            style.visuals.panel_fill = Color32::from_rgb(0x0D, 0x0D, 0x0F);
-            style.visuals.window_fill = Color32::from_rgb(0x14, 0x14, 0x18);
-            style.visuals.extreme_bg_color = Color32::BLACK;
-            style.visuals.window_stroke = Stroke::new(1.5_f32, Color32::from_rgb(0xB8, 0xD8, 0xFF));
-            style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x98, 0x98, 0xA8));
-            style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, Color32::from_rgb(0x70, 0xC0, 0xFF));
-            ctx.set_style(style);
-        }
-        ThemePreset::LightStudio => {
-            let mut visuals = Visuals::light();
-            visuals.selection.bg_fill = theme::ACCENT_BLUE;
-            visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-            let mut style = (*ctx.style()).clone();
-            style.visuals = visuals;
-            ctx.set_style(style);
+impl ThemeFile {
+    #[must_use]
+    pub fn from_preset(preset: ThemePreset) -> Self {
+        let accent_rgb = match preset {
+            ThemePreset::DarkStudio | ThemePreset::LightStudio => [0x26, 0x80, 0xEB],
+            ThemePreset::HighContrastDark => [0x4B, 0x9C, 0xFF],
+        };
+        Self { name: preset.label().to_owned(), preset, accent_rgb }
+    }
+
+    pub fn apply(&self, ctx: &egui::Context) {
+        let accent = Color32::from_rgb(self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2]);
+        match self.preset {
+            ThemePreset::DarkStudio => {
+                theme::apply_studio_theme(ctx);
+                let mut style = (*ctx.style()).clone();
+                style.visuals.selection.bg_fill = accent;
+                ctx.set_style(style);
+            }
+            ThemePreset::HighContrastDark => {
+                theme::apply_studio_theme(ctx);
+                let mut style = (*ctx.style()).clone();
+                style.visuals.override_text_color = Some(Color32::WHITE);
+                style.visuals.panel_fill = Color32::from_rgb(0x0D, 0x0D, 0x0F);
+                style.visuals.window_fill = Color32::from_rgb(0x14, 0x14, 0x18);
+                style.visuals.extreme_bg_color = Color32::BLACK;
+                style.visuals.selection.bg_fill = accent;
+                style.visuals.window_stroke = Stroke::new(1.5_f32, Color32::from_rgb(0xB8, 0xD8, 0xFF));
+                style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x98, 0x98, 0xA8));
+                style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, Color32::from_rgb(0x70, 0xC0, 0xFF));
+                ctx.set_style(style);
+            }
+            ThemePreset::LightStudio => {
+                let mut visuals = Visuals::light();
+                visuals.selection.bg_fill = accent;
+                visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+                let mut style = (*ctx.style()).clone();
+                style.visuals = visuals;
+                ctx.set_style(style);
+            }
         }
     }
 }
