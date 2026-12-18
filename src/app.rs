@@ -5,6 +5,7 @@ use puppetcraft_engine::Session;
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::Puppet;
 
+use crate::capture_controls::CaptureControlsPanel;
 use crate::home::{self, HomeAction};
 use crate::live_stage::LiveStageController;
 use crate::menu::{self, MenuAction, MenuSettings};
@@ -66,6 +67,7 @@ pub struct PuppetCraftApp {
     live_stage: LiveStageController,
     rig_tools: RigToolsPanel,
     timeline_tools: TimelineToolsPanel,
+    capture_controls: CaptureControlsPanel,
     catalog: puppetcraft_engine::i18n::Catalog,
     show_about: bool,
     theme_applied: bool,
@@ -97,6 +99,7 @@ impl PuppetCraftApp {
             live_stage: LiveStageController::default(),
             rig_tools: RigToolsPanel::default(),
             timeline_tools: TimelineToolsPanel::default(),
+            capture_controls: CaptureControlsPanel::default(),
             catalog,
             show_about: false,
             theme_applied: false,
@@ -537,10 +540,17 @@ impl eframe::App for PuppetCraftApp {
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::T)) {
             self.timeline_tools.open = !self.timeline_tools.open;
         }
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C)) {
+            self.capture_controls.open = !self.capture_controls.open;
+        }
+        let dt_cap = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.05);
+        self.pose = self.capture_controls.pipeline.process_pose(self.pose, dt_cap);
+        self.capture_controls.push_stream_frame(&self.session, self.pose, self.viseme);
         self.live_stage.paint_overlays(ctx);
         self.live_stage.show_inspector_window(ctx);
         self.rig_tools.show(ctx, &self.session);
         self.timeline_tools.show(ctx, &mut self.session, &mut self.panel_state.status_message);
+        self.capture_controls.show(ctx, &self.session, self.pose, self.viseme, &mut self.panel_state.status_message);
 
         if self.show_about {
             let about_title = self.catalog.translate("About PuppetCraft");

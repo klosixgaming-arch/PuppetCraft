@@ -1,4 +1,5 @@
 mod app;
+mod capture_controls;
 mod home;
 mod live_stage;
 mod menu;
