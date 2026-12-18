@@ -1,4 +1,5 @@
 pub mod head_motion;
+pub mod live;
 pub mod transcript;
 pub mod waveform;
 
