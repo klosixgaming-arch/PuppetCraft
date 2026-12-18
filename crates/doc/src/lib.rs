@@ -1,3 +1,4 @@
+pub mod replays;
 pub mod timeline;
 pub mod timeline_ops;
 

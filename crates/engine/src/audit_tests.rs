@@ -13,6 +13,7 @@ const PATH_COMMANDS: &[(&str, &str)] = &[
     ("lipsync.head_motion", "path"),
     ("scene.snapshot", "path"),
     ("scene.export_sequence", "out_dir"),
+    ("scene.export_spritesheet", "path"),
     ("autosave.write", "path"),
     ("autosave.recover", "path"),
     ("autosave.discard", "path"),
