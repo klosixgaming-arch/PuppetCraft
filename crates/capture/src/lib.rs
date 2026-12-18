@@ -42,7 +42,7 @@ impl CaptureSource for StaticCaptureSource {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoseSmoother {
-    tau_seconds: f32,
+    pub tau_seconds: f32,
     smoothed: Option<FacePose>,
 }
 
