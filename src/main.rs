@@ -1,5 +1,6 @@
 mod app;
 mod home;
+mod live_stage;
 mod menu;
 mod palette;
 mod panels;
