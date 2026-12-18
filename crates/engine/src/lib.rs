@@ -3,6 +3,7 @@ pub mod bundle;
 pub mod i18n;
 pub mod macro_runner;
 pub mod recent;
+pub mod stream_server;
 
 #[cfg(test)]
 mod audit_tests;
@@ -16,7 +17,7 @@ use puppetcraft_doc::{Document, MarkerKind, Scene, Take, TakePayload, Timeline, 
 use puppetcraft_lipsync::{
     LipSyncError, Viseme, compute_head_motion_from_speech, compute_viseme_track, decode_audio_auto, parse_subtitles, viseme_track_from_cues,
 };
-use puppetcraft_render::{encode_png, pack_sprite_sheet, render_frame};
+use puppetcraft_render::{encode_apng, encode_gif, encode_png, pack_sprite_sheet, render_frame};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use puppetcraft_rig::validate_puppet;
 use serde::{Deserialize, Serialize};
@@ -239,6 +240,16 @@ impl Session {
                 id: "scene.export_spritesheet".to_owned(),
                 label: "Export Sprite Sheet".to_owned(),
                 description: "Pack a rendered frame range into a PNG sprite sheet and JSON atlas.".to_owned(),
+            },
+            CommandSpec {
+                id: "scene.export_apng".to_owned(),
+                label: "Export Animated PNG (APNG)".to_owned(),
+                description: "Encode a rendered frame range into a looping Animated PNG file.".to_owned(),
+            },
+            CommandSpec {
+                id: "scene.export_gif".to_owned(),
+                label: "Export Animated GIF".to_owned(),
+                description: "Encode a rendered frame range into a looping GIF89a animation.".to_owned(),
             },
             CommandSpec {
                 id: "doc.asset_manifest".to_owned(),
@@ -489,6 +500,35 @@ impl Session {
                     "height": sheet.image.height,
                     "atlas_path": atlas_path.to_string_lossy()
                 }))
+            }
+            "scene.export_apng" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let start = args.get("start_frame").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let end = args.get("end_frame").and_then(serde_json::Value::as_u64).unwrap_or(start).min(start.saturating_add(120));
+                let fps = self.document.scenes.get(self.document.active_scene).map_or(24, |s| s.fps.round().clamp(1.0, 120.0) as u16);
+                let out_path = Path::new(path_str);
+                self.access.check_write(out_path)?;
+                let frames: Vec<_> = (start..=end)
+                    .map(|f| render_frame(&self.document, &self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral)))
+                    .collect();
+                let bytes = encode_apng(&frames, fps, 0);
+                std::fs::write(out_path, &bytes)?;
+                Ok(serde_json::json!({ "ok": true, "frames": frames.len(), "bytes": bytes.len() }))
+            }
+            "scene.export_gif" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let start = args.get("start_frame").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let end = args.get("end_frame").and_then(serde_json::Value::as_u64).unwrap_or(start).min(start.saturating_add(120));
+                let fps = self.document.scenes.get(self.document.active_scene).map_or(24.0, |s| s.fps.clamp(1.0, 60.0));
+                let delay_cs = (100.0 / fps).round().clamp(2.0, 100.0) as u16;
+                let out_path = Path::new(path_str);
+                self.access.check_write(out_path)?;
+                let frames: Vec<_> = (start..=end)
+                    .map(|f| render_frame(&self.document, &self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral)))
+                    .collect();
+                let bytes = encode_gif(&frames, delay_cs, 0);
+                std::fs::write(out_path, &bytes)?;
+                Ok(serde_json::json!({ "ok": true, "frames": frames.len(), "bytes": bytes.len() }))
             }
             "doc.asset_manifest" => {
                 let paths: Vec<String> = args

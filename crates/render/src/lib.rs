@@ -1,10 +1,14 @@
+pub mod apng;
 pub mod blend;
 pub mod export;
+pub mod gif;
 pub mod raster;
 pub mod spritesheet;
 
+pub use apng::encode_apng;
 pub use blend::{BlendMode, blend_rgba, linear_to_srgb, srgb_to_linear};
 pub use export::{encode_pam, encode_ppm, encode_tga};
+pub use gif::encode_gif;
 use puppetcraft_doc::{Document, EvaluatedFrame};
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::{PartTag, PuppetLayer};
