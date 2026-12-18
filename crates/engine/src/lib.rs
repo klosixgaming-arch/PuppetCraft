@@ -48,9 +48,33 @@ pub struct AccessPolicy {
     pub write_roots: Vec<PathBuf>,
 }
 
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => parts.push(Component::ParentDir),
+            },
+            other => parts.push(other),
+        }
+    }
+    let mut out = PathBuf::new();
+    for part in parts {
+        out.push(part.as_os_str());
+    }
+    out
+}
+
 impl AccessPolicy {
     pub fn check_read(&self, path: &Path) -> Result<(), EngineError> {
-        if self.read_roots.is_empty() || self.read_roots.iter().any(|root| path.starts_with(root)) {
+        let norm = normalize_lexical(path);
+        if self.read_roots.is_empty() || self.read_roots.iter().any(|root| norm.starts_with(normalize_lexical(root))) {
             Ok(())
         } else {
             Err(EngineError::AccessDenied(path.to_path_buf()))
@@ -58,7 +82,8 @@ impl AccessPolicy {
     }
 
     pub fn check_write(&self, path: &Path) -> Result<(), EngineError> {
-        if self.write_roots.is_empty() || self.write_roots.iter().any(|root| path.starts_with(root)) {
+        let norm = normalize_lexical(path);
+        if self.write_roots.is_empty() || self.write_roots.iter().any(|root| norm.starts_with(normalize_lexical(root))) {
             Ok(())
         } else {
             Err(EngineError::AccessDenied(path.to_path_buf()))

@@ -93,6 +93,32 @@ mod tests {
 
         assert!(discard(&proj, &access).unwrap());
         assert!(!has_recovery(&proj, &access).unwrap());
+        assert!(!discard(&proj, &access).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autosave_stress_overwrites_and_handles_corruption() {
+        let dir = std::env::temp_dir().join(format!("puppetcraft-autosave-stress-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let proj = dir.join("stress.puppetcraft");
+        let access = AccessPolicy { read_roots: vec![dir.clone()], write_roots: vec![dir.clone()] };
+
+        for i in 0..50_u32 {
+            let mut doc = Document::sample();
+            doc.title = format!("Version {i}");
+            let saved = write_atomic(&doc, &proj, &access).expect("atomic overwrite");
+            assert!(!temp_path_for(&saved).exists(), "stray .tmp file left behind");
+        }
+        assert_eq!(recover(&proj, &access).unwrap().title, "Version 49");
+
+        let target = autosave_path_for(&proj);
+        std::fs::write(&target, b"{corrupt json").unwrap();
+        assert!(recover(&proj, &access).is_err());
+
+        std::fs::write(&target, br#"{"format_version":999,"document":{}}"#).unwrap();
+        assert!(recover(&proj, &access).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

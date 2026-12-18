@@ -94,5 +94,19 @@ mod tests {
         let out = cat.translate("Stage");
         assert!(out.starts_with('[') && out.ends_with(']'));
         assert_ne!(out, "[Stage]");
+        assert_eq!(cat.translate(""), "[]");
+        assert_eq!(cat.translate("🎭 日本語"), "[🎭 日本語]");
+    }
+
+    #[test]
+    fn tsv_catalog_handles_malformed_and_large_inputs() {
+        let mut tsv = String::from("# comment\n\nno-tab-line\n\tempty-key\nempty-val\t\n");
+        for i in 0..2000_u32 {
+            tsv.push_str(&format!("Key {i}\tValor {i}\r\n"));
+        }
+        let cat = Catalog::from_tsv("es", &tsv);
+        assert_eq!(cat.translate("Key 0"), "Valor 0");
+        assert_eq!(cat.translate("Key 1999"), "Valor 1999");
+        assert_eq!(cat.translate("no-tab-line"), "no-tab-line");
     }
 }

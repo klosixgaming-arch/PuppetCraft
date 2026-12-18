@@ -24,11 +24,17 @@ fn sandboxed_session() -> Session {
 
 #[test]
 fn panic_hunt_every_command() {
+    let huge = "x".repeat(16_384);
     let hostile_payloads = [
         serde_json::json!({}),
         serde_json::json!(null),
+        serde_json::json!([]),
+        serde_json::json!("raw-string"),
         serde_json::json!({ "path": "", "frame": -1, "title": 12345 }),
         serde_json::json!({ "action": "unknown", "start_frame": 999_999, "end_frame": 0 }),
+        serde_json::json!({ "frame": i64::MAX, "fps": -0.0, "width": 0, "height": 0 }),
+        serde_json::json!({ "frame": i64::MIN, "name": huge, "id": "nonexistent-id" }),
+        serde_json::json!({ "start_frame": -50, "end_frame": -10, "viseme": "Bogus" }),
     ];
 
     for spec in Session::commands() {
@@ -42,11 +48,29 @@ fn panic_hunt_every_command() {
 #[test]
 fn path_commands_enforce_access_policy() {
     let commands = Session::commands();
+    let probes = ["/etc/outside-sandbox-probe", "/sandbox/read/../../etc/passwd", "/sandbox/write/../escape.puppetcraft", "../../relative-escape"];
     for &(cmd_id, param_name) in PATH_COMMANDS {
         assert!(commands.iter().any(|c| c.id == cmd_id), "PATH_COMMANDS entry {cmd_id} is not registered in Session::commands()");
-        let mut session = sandboxed_session();
-        let args = serde_json::json!({ param_name: "/etc/outside-sandbox-probe" });
-        let result = session.execute(cmd_id, &args);
-        assert!(result.is_err(), "command {cmd_id} must reject path outside AccessPolicy roots");
+        for probe in probes {
+            let mut session = sandboxed_session();
+            let args = serde_json::json!({ param_name: probe });
+            let result = session.execute(cmd_id, &args);
+            assert!(result.is_err(), "command {cmd_id} must reject path {probe:?} outside AccessPolicy roots");
+        }
+    }
+}
+
+#[test]
+fn stress_undo_redo_and_autosave_burst() {
+    let mut session = Session::new(Document::sample());
+    for i in 0..50_u32 {
+        let title = format!("Stress Title {i}");
+        let _ = session.execute("doc.set_title", &serde_json::json!({ "title": title }));
+    }
+    for _ in 0..60 {
+        let _ = session.undo();
+    }
+    for _ in 0..60 {
+        let _ = session.redo();
     }
 }
