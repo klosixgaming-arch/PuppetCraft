@@ -1,8 +1,10 @@
 mod app;
 mod home;
 mod menu;
+mod palette;
 mod panels;
 mod theme;
+mod theme_file;
 mod workspace;
 
 #[cfg(test)]

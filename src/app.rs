@@ -7,8 +7,10 @@ use puppetcraft_rig::Puppet;
 
 use crate::home::{self, HomeAction};
 use crate::menu::{self, MenuAction, MenuSettings};
+use crate::palette::{CommandPalette, PaletteOutcome};
 use crate::panels::{PanelState, StudioTabViewer};
 use crate::theme;
+use crate::theme_file::{self, ThemePreset};
 use crate::workspace::{WorkspaceKind, WorkspaceManager};
 
 pub const RELEASE_STAGE: &str = "early alpha";
@@ -56,6 +58,8 @@ pub struct PuppetCraftApp {
     shortcuts_filter: String,
     show_preferences: bool,
     ui_scale: f32,
+    theme_preset: ThemePreset,
+    palette: CommandPalette,
     show_about: bool,
     theme_applied: bool,
 }
@@ -74,6 +78,8 @@ impl Default for PuppetCraftApp {
             shortcuts_filter: String::new(),
             show_preferences: false,
             ui_scale: 1.0,
+            theme_preset: ThemePreset::DarkStudio,
+            palette: CommandPalette::default(),
             show_about: false,
             theme_applied: false,
         }
@@ -300,7 +306,9 @@ impl eframe::App for PuppetCraftApp {
                 let ctrl = i.modifiers.command;
                 let shift = i.modifiers.shift;
                 let alt = i.modifiers.alt;
-                if ctrl && shift && i.key_pressed(egui::Key::Z) {
+                if ctrl && shift && i.key_pressed(egui::Key::P) {
+                    self.palette.toggle();
+                } else if ctrl && shift && i.key_pressed(egui::Key::Z) {
                     menu_actions.push(MenuAction::Redo);
                 } else if ctrl && i.key_pressed(egui::Key::Z) {
                     menu_actions.push(MenuAction::Undo);
@@ -481,6 +489,21 @@ impl eframe::App for PuppetCraftApp {
                 }
             });
             self.show_preferences = open;
+        }
+
+        if let Some(outcome) = self.palette.show(ctx) {
+            match outcome {
+                PaletteOutcome::ExecuteCommand(cmd_id) => match self.session.execute(&cmd_id, &serde_json::json!({})) {
+                    Ok(_) => self.panel_state.status_message = Some(format!("Executed {cmd_id}.")),
+                    Err(err) => self.panel_state.status_message = Some(format!("{cmd_id}: {err}")),
+                },
+                PaletteOutcome::SetTheme(preset) => {
+                    let tf = theme_file::ThemeFile::from_preset(preset);
+                    tf.apply(ctx);
+                    self.theme_preset = tf.preset;
+                    self.panel_state.status_message = Some(format!("Switched theme to {}.", tf.name));
+                }
+            }
         }
 
         if self.show_about {
