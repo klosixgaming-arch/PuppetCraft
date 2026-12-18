@@ -60,9 +60,8 @@ impl CommandPalette {
             self.selected = items.len() - 1;
         }
 
-        let (move_up, move_down, confirm, cancel) = ctx.input(|i| {
-            (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter), i.key_pressed(Key::Escape))
-        });
+        let (move_up, move_down, confirm, cancel) =
+            ctx.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
 
         if cancel {
             self.open = false;
