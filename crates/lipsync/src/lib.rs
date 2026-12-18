@@ -1,5 +1,8 @@
+pub mod transcript;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+pub use transcript::{TranscriptCue, parse_subtitles, text_to_visemes, viseme_track_from_cues};
 
 const MAX_WAV_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SAMPLE_RATE: u32 = 384_000;

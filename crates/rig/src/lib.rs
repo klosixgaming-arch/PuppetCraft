@@ -1,4 +1,5 @@
 pub mod deform;
+pub mod diagnostics;
 pub mod ik;
 pub mod import;
 pub mod physics;
@@ -6,6 +7,7 @@ pub mod triggers;
 pub mod walk;
 
 pub use deform::{PinControl, deform_mesh_with_pins};
+pub use diagnostics::{DiagnosticSeverity, RigDiagnostic, validate_puppet};
 pub use ik::{IkSolution, solve_two_bone_ik};
 pub use physics::{BreathingParams, DangleSpring};
 use puppetcraft_geom::{Rect, Transform2D, Vec2};

@@ -1,3 +1,7 @@
+pub mod blend;
+pub mod raster;
+
+pub use blend::{BlendMode, blend_rgba, linear_to_srgb, srgb_to_linear};
 use puppetcraft_doc::{Document, EvaluatedFrame};
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::{PartTag, PuppetLayer};

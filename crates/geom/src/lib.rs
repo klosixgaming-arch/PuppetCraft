@@ -1,8 +1,14 @@
+pub mod camera;
+pub mod easing;
 pub mod mesh;
+pub mod rng;
 
 use std::ops::{Add, Sub};
 
+pub use camera::Camera2D;
+pub use easing::{CurveTrack, Easing, Keyframe};
 pub use mesh::Mesh2D;
+pub use rng::SplitMix64;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]

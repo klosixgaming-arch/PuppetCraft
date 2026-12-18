@@ -1,5 +1,6 @@
 pub mod autosave;
 pub mod i18n;
+pub mod recent;
 
 #[cfg(test)]
 mod audit_tests;
@@ -8,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use puppetcraft_capture::FacePose;
 use puppetcraft_doc::{Document, MarkerKind, Scene, Take, TakePayload, Timeline, TrackKind};
-use puppetcraft_lipsync::{LipSyncError, Viseme, compute_viseme_track, decode_audio_auto};
+use puppetcraft_lipsync::{LipSyncError, Viseme, compute_viseme_track, decode_audio_auto, parse_subtitles, viseme_track_from_cues};
 use puppetcraft_render::{encode_png, render_frame};
 use puppetcraft_rig::import::{ImportError, import_bytes};
+use puppetcraft_rig::validate_puppet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -153,14 +155,39 @@ impl Session {
                 description: "Delete a crash-recovery autosave file.".to_owned(),
             },
             CommandSpec {
+                id: "recent.list".to_owned(),
+                label: "List Recent Projects".to_owned(),
+                description: "Read the persistent Recent Projects JSON store.".to_owned(),
+            },
+            CommandSpec {
+                id: "recent.record".to_owned(),
+                label: "Record Recent Project".to_owned(),
+                description: "Add or bump a project entry in the persistent Recent Projects store.".to_owned(),
+            },
+            CommandSpec {
+                id: "recent.clear".to_owned(),
+                label: "Clear Recent Projects".to_owned(),
+                description: "Clear all entries in the persistent Recent Projects store.".to_owned(),
+            },
+            CommandSpec {
                 id: "puppet.import".to_owned(),
                 label: "Import Puppet".to_owned(),
                 description: "Import a layered PSD or SVG artwork file into the active scene.".to_owned(),
             },
             CommandSpec {
+                id: "puppet.validate".to_owned(),
+                label: "Validate Puppet Rig".to_owned(),
+                description: "Inspect puppets in the active scene for missing tags, duplicate IDs, or broken triggers.".to_owned(),
+            },
+            CommandSpec {
                 id: "lipsync.compute".to_owned(),
                 label: "Compute Lip Sync Take".to_owned(),
                 description: "Analyze a WAV or AIFF audio file and append a Lip Sync viseme take.".to_owned(),
+            },
+            CommandSpec {
+                id: "lipsync.from_transcript".to_owned(),
+                label: "Lip Sync from Transcript".to_owned(),
+                description: "Parse an SRT or WebVTT subtitle file or text into a Lip Sync viseme take.".to_owned(),
             },
             CommandSpec {
                 id: "scene.new".to_owned(),
@@ -243,6 +270,77 @@ impl Session {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
                 let removed = autosave::discard(Path::new(path_str), &self.access)?;
                 Ok(serde_json::json!({ "ok": true, "removed": removed }))
+            }
+            "recent.list" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let store = recent::RecentStore::load(Path::new(path_str), &self.access)?;
+                Ok(serde_json::to_value(store)?)
+            }
+            "recent.record" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let project_path = args.get("project_path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("project_path"))?;
+                let title = args.get("title").and_then(serde_json::Value::as_str).unwrap_or(&self.document.title);
+                let epoch = args.get("updated_epoch_secs").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let store_path = Path::new(path_str);
+                let mut store = recent::RecentStore::load(store_path, &self.access)?;
+                store.record(title, project_path, epoch);
+                store.save_atomic(store_path, &self.access)?;
+                Ok(serde_json::json!({ "ok": true, "count": store.items.len() }))
+            }
+            "recent.clear" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let store_path = Path::new(path_str);
+                let mut store = recent::RecentStore::default();
+                store.clear();
+                store.save_atomic(store_path, &self.access)?;
+                Ok(serde_json::json!({ "ok": true }))
+            }
+            "puppet.validate" => {
+                let diagnostics: Vec<_> = self
+                    .document
+                    .scenes
+                    .get(self.document.active_scene)
+                    .map(|scene| {
+                        scene
+                            .puppets
+                            .iter()
+                            .map(|p| serde_json::json!({ "puppet_id": p.id, "puppet_name": p.name, "diagnostics": validate_puppet(p) }))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(serde_json::json!({ "ok": true, "puppets": diagnostics }))
+            }
+            "lipsync.from_transcript" => {
+                let text = if let Some(path_str) = args.get("path").and_then(serde_json::Value::as_str) {
+                    let path = Path::new(path_str);
+                    self.access.check_read(path)?;
+                    std::fs::read_to_string(path)?
+                } else {
+                    args.get("text").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("text"))?.to_owned()
+                };
+                let cues = parse_subtitles(&text);
+                let fps = self.document.scenes.get(self.document.active_scene).map_or(24.0, |s| s.fps);
+                let keys = viseme_track_from_cues(&cues, fps);
+                let end_frame = keys.last().map_or(1, |k| k.frame + 1);
+                let key_count = keys.len();
+                self.push_undo();
+                if let Some(scene) = self.document.scenes.get_mut(self.document.active_scene) {
+                    let track_id = if let Some(track) = scene.timeline.tracks.iter().find(|t| t.kind == TrackKind::LipSync) {
+                        track.id.clone()
+                    } else {
+                        scene.timeline.add_track(TrackKind::LipSync, "Lip Sync")
+                    };
+                    let take = Take {
+                        id: format!("take-transcript-{}", scene.timeline.playhead_frame),
+                        label: "Transcript Lip Sync".to_owned(),
+                        start_frame: 0,
+                        end_frame,
+                        muted: false,
+                        payload: TakePayload::LipSync { keys },
+                    };
+                    let _ = scene.timeline.add_take(&track_id, take);
+                }
+                Ok(serde_json::json!({ "ok": true, "cues": cues.len(), "keys": key_count }))
             }
             "lipsync.compute" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;

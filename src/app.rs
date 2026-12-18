@@ -60,12 +60,20 @@ pub struct PuppetCraftApp {
     ui_scale: f32,
     theme_preset: ThemePreset,
     palette: CommandPalette,
+    catalog: puppetcraft_engine::i18n::Catalog,
     show_about: bool,
     theme_applied: bool,
 }
 
 impl Default for PuppetCraftApp {
     fn default() -> Self {
+        Self::with_catalog(puppetcraft_engine::i18n::Catalog::english())
+    }
+}
+
+impl PuppetCraftApp {
+    #[must_use]
+    pub fn with_catalog(catalog: puppetcraft_engine::i18n::Catalog) -> Self {
         Self {
             session: Session::default(),
             pose: FacePose::neutral(),
@@ -80,13 +88,11 @@ impl Default for PuppetCraftApp {
             ui_scale: 1.0,
             theme_preset: ThemePreset::DarkStudio,
             palette: CommandPalette::default(),
+            catalog,
             show_about: false,
             theme_applied: false,
         }
     }
-}
-
-impl PuppetCraftApp {
     fn handle_menu_actions(&mut self, ctx: &egui::Context, actions: Vec<MenuAction>) {
         for action in actions {
             match action {
@@ -507,10 +513,11 @@ impl eframe::App for PuppetCraftApp {
         }
 
         if self.show_about {
-            egui::Window::new("About PuppetCraft").collapsible(false).resizable(false).show(ctx, |ui| {
+            let about_title = self.catalog.translate("About PuppetCraft");
+            egui::Window::new(about_title).collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.heading(format!("PuppetCraft v{} ({RELEASE_STAGE})", env!("CARGO_PKG_VERSION")));
                 ui.add_space(4.0);
-                ui.label("Lightweight, clean-room 2D character animation studio in 100% pure Rust.");
+                ui.label(self.catalog.translate("Lightweight, clean-room 2D character animation studio in 100% pure Rust."));
                 ui.label("Dual-licensed under MIT OR Apache-2.0.");
                 ui.add_space(8.0);
                 if ui.button("Close").clicked() {
