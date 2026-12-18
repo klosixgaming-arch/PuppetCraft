@@ -6,6 +6,7 @@ use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::Puppet;
 
 use crate::home::{self, HomeAction};
+use crate::live_stage::LiveStageController;
 use crate::menu::{self, MenuAction, MenuSettings};
 use crate::palette::{CommandPalette, PaletteOutcome};
 use crate::panels::{PanelState, StudioTabViewer};
@@ -60,6 +61,7 @@ pub struct PuppetCraftApp {
     ui_scale: f32,
     theme_preset: ThemePreset,
     palette: CommandPalette,
+    live_stage: LiveStageController,
     catalog: puppetcraft_engine::i18n::Catalog,
     show_about: bool,
     theme_applied: bool,
@@ -88,6 +90,7 @@ impl PuppetCraftApp {
             ui_scale: 1.0,
             theme_preset: ThemePreset::DarkStudio,
             palette: CommandPalette::default(),
+            live_stage: LiveStageController::default(),
             catalog,
             show_about: false,
             theme_applied: false,
@@ -511,6 +514,19 @@ impl eframe::App for PuppetCraftApp {
                 }
             }
         }
+
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::B)) {
+            self.live_stage.show_inspector = !self.live_stage.show_inspector;
+        }
+        self.live_stage.step_frame(ctx, if self.viseme == Viseme::Neutral { 0.0 } else { 0.7 });
+        if let Some(snap) = &self.live_stage.last_snapshot {
+            let open = (1.0 - snap.blink_closure).clamp(0.0, 1.0);
+            self.pose.left_eye_open = open;
+            self.pose.right_eye_open = open;
+            self.pose.gaze = snap.pupil_offset;
+        }
+        self.live_stage.paint_overlays(ctx);
+        self.live_stage.show_inspector_window(ctx);
 
         if self.show_about {
             let about_title = self.catalog.translate("About PuppetCraft");
