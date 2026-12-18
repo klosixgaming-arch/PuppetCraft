@@ -186,6 +186,7 @@ pub fn parse_psd_puppet(default_name: &str, bytes: &[u8]) -> Result<ImportedPupp
         mesh_options: MeshOptions::default(),
         swap_sets: Vec::new(),
         root,
+        behaviors: crate::behavior::default_behaviors(),
     };
 
     Ok(ImportedPuppet { puppet, canvas_size, warnings })
