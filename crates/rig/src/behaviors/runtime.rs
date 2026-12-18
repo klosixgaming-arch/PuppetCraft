@@ -81,6 +81,17 @@ impl Default for BehaviorRuntime {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct BehaviorStepInput {
+    pub dt: f32,
+    pub face_input: FaceInput,
+    pub gaze_target: Vec2,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub speech_amplitude: f32,
+    pub cycle_layer_count: usize,
+}
+
 impl BehaviorRuntime {
     #[must_use]
     pub fn new(seed: u64) -> Self {
@@ -101,27 +112,18 @@ impl BehaviorRuntime {
         }
     }
 
-    pub fn step(
-        &mut self,
-        dt: f32,
-        face_input: FaceInput,
-        gaze_target: Vec2,
-        yaw: f32,
-        pitch: f32,
-        speech_amplitude: f32,
-        cycle_layer_count: usize,
-    ) -> LiveRigSnapshot {
+    pub fn step(&mut self, input: BehaviorStepInput) -> LiveRigSnapshot {
         self.frame_counter = self.frame_counter.wrapping_add(1);
-        let blink_closure = self.blink.step(dt, self.config.auto_blink);
-        let pupil_offset = self.gaze.step(gaze_target, dt, self.config.eye_gaze);
-        let face = self.face.step(face_input, self.config.face);
-        let head_view = self.head_turner.step(yaw, pitch, self.config.head_turner);
-        let jaw = self.jaw.step(speech_amplitude, self.config.jaw);
-        let cycle_layer = self.cycle.step(cycle_layer_count, self.config.cycle);
-        let dragger_pos = self.dragger.step(dt, self.config.dragger);
-        self.motion_lines.push_sample(dragger_pos, dt, self.config.motion_lines);
+        let blink_closure = self.blink.step(input.dt, self.config.auto_blink);
+        let pupil_offset = self.gaze.step(input.gaze_target, input.dt, self.config.eye_gaze);
+        let face = self.face.step(input.face_input, self.config.face);
+        let head_view = self.head_turner.step(input.yaw, input.pitch, self.config.head_turner);
+        let jaw = self.jaw.step(input.speech_amplitude, self.config.jaw);
+        let cycle_layer = self.cycle.step(input.cycle_layer_count, self.config.cycle);
+        let dragger_pos = self.dragger.step(input.dt, self.config.dragger);
+        self.motion_lines.push_sample(dragger_pos, input.dt, self.config.motion_lines);
         let trail_segments = self.motion_lines.segments(self.config.motion_lines);
-        self.particles.step(dragger_pos, dt, self.config.particles_emitting, self.config.particles);
+        self.particles.step(dragger_pos, input.dt, self.config.particles_emitting, self.config.particles);
         let camera = self.camera.with_handheld_shake(self.frame_counter, self.config.camera_shake_px, 0xCAFE_BABE);
 
         LiveRigSnapshot {
@@ -149,7 +151,15 @@ mod tests {
         rt.config.particles_emitting = true;
         rt.config.camera_shake_px = 2.5;
         rt.cycle.trigger_start(4, rt.config.cycle);
-        let snap = rt.step(1.0 / 30.0, FaceInput::default(), Vec2::new(0.5, -0.2), 0.4, 0.0, 0.8, 4);
+        let snap = rt.step(BehaviorStepInput {
+            dt: 1.0 / 30.0,
+            face_input: FaceInput::default(),
+            gaze_target: Vec2::new(0.5, -0.2),
+            yaw: 0.4,
+            pitch: 0.0,
+            speech_amplitude: 0.8,
+            cycle_layer_count: 4,
+        });
         assert!(snap.blink_closure.is_finite());
         assert!(snap.jaw.drop_px > 0.0);
         assert_eq!(snap.head_view, HeadView::RightQuarter);

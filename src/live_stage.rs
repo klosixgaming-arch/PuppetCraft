@@ -3,7 +3,7 @@ use puppetcraft_geom::Vec2;
 use puppetcraft_rig::behaviors::dragger::AfterDrag;
 use puppetcraft_rig::behaviors::face::FaceInput;
 use puppetcraft_rig::behaviors::particles::EmitterMode;
-use puppetcraft_rig::behaviors::runtime::{BehaviorRuntime, LiveRigSnapshot};
+use puppetcraft_rig::behaviors::runtime::{BehaviorRuntime, BehaviorStepInput, LiveRigSnapshot};
 
 use crate::theme;
 
@@ -46,7 +46,15 @@ impl LiveStageController {
             })
         });
         let amp = speech_amplitude.max(self.simulated_amplitude);
-        let snap = self.runtime.step(dt, FaceInput::default(), pointer_norm, self.simulated_yaw, self.simulated_pitch, amp, 4);
+        let snap = self.runtime.step(BehaviorStepInput {
+            dt,
+            face_input: FaceInput::default(),
+            gaze_target: pointer_norm,
+            yaw: self.simulated_yaw,
+            pitch: self.simulated_pitch,
+            speech_amplitude: amp,
+            cycle_layer_count: 4,
+        });
         self.last_snapshot = Some(snap);
     }
 
