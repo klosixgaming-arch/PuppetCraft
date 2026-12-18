@@ -9,11 +9,15 @@ const PATH_COMMANDS: &[(&str, &str)] = &[
     ("doc.open", "path"),
     ("puppet.import", "path"),
     ("lipsync.compute", "path"),
+    ("lipsync.from_transcript", "path"),
     ("scene.snapshot", "path"),
     ("scene.export_sequence", "out_dir"),
     ("autosave.write", "path"),
     ("autosave.recover", "path"),
     ("autosave.discard", "path"),
+    ("recent.list", "path"),
+    ("recent.record", "path"),
+    ("recent.clear", "path"),
 ];
 
 fn sandboxed_session() -> Session {
