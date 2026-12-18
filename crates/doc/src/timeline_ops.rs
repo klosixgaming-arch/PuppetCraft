@@ -57,13 +57,7 @@ impl Timeline {
         let orig = self.takes.iter().find(|t| t.id == take_id)?.clone();
         let len = orig.end_frame.saturating_sub(orig.start_frame);
         let new_id = format!("{}-copy-{}", orig.id, self.takes.len() + 1);
-        let dup = Take {
-            id: new_id.clone(),
-            start_frame: orig.end_frame,
-            end_frame: orig.end_frame.saturating_add(len),
-            locked: false,
-            ..orig
-        };
+        let dup = Take { id: new_id.clone(), start_frame: orig.end_frame, end_frame: orig.end_frame.saturating_add(len), locked: false, ..orig };
         self.takes.push(dup);
         Some(new_id)
     }

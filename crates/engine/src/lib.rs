@@ -414,11 +414,8 @@ impl Session {
                 let blend_in = args.get("blend_in").and_then(serde_json::Value::as_u64).unwrap_or(0);
                 let blend_out = args.get("blend_out").and_then(serde_json::Value::as_u64).unwrap_or(0);
                 self.push_undo();
-                let updated = self
-                    .document
-                    .scenes
-                    .get_mut(self.document.active_scene)
-                    .is_some_and(|s| s.timeline.set_take_blend(take_id, blend_in, blend_out));
+                let updated =
+                    self.document.scenes.get_mut(self.document.active_scene).is_some_and(|s| s.timeline.set_take_blend(take_id, blend_in, blend_out));
                 Ok(serde_json::json!({ "ok": true, "updated": updated }))
             }
             "timeline.ripple_delete" => {
