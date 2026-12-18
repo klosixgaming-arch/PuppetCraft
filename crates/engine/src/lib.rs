@@ -278,7 +278,8 @@ impl Session {
             }
             "recent.record" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
-                let project_path = args.get("project_path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("project_path"))?;
+                let project_path =
+                    args.get("project_path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("project_path"))?;
                 let title = args.get("title").and_then(serde_json::Value::as_str).unwrap_or(&self.document.title);
                 let epoch = args.get("updated_epoch_secs").and_then(serde_json::Value::as_u64).unwrap_or(0);
                 let store_path = Path::new(path_str);
