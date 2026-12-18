@@ -4,8 +4,10 @@ mod live_stage;
 mod menu;
 mod palette;
 mod panels;
+mod rig_tools;
 mod theme;
 mod theme_file;
+mod timeline_tools;
 mod workspace;
 
 #[cfg(test)]

@@ -10,8 +10,10 @@ use crate::live_stage::LiveStageController;
 use crate::menu::{self, MenuAction, MenuSettings};
 use crate::palette::{CommandPalette, PaletteOutcome};
 use crate::panels::{PanelState, StudioTabViewer};
+use crate::rig_tools::RigToolsPanel;
 use crate::theme;
 use crate::theme_file::{self, ThemePreset};
+use crate::timeline_tools::TimelineToolsPanel;
 use crate::workspace::{WorkspaceKind, WorkspaceManager};
 
 pub const RELEASE_STAGE: &str = "early alpha";
@@ -62,6 +64,8 @@ pub struct PuppetCraftApp {
     theme_preset: ThemePreset,
     palette: CommandPalette,
     live_stage: LiveStageController,
+    rig_tools: RigToolsPanel,
+    timeline_tools: TimelineToolsPanel,
     catalog: puppetcraft_engine::i18n::Catalog,
     show_about: bool,
     theme_applied: bool,
@@ -91,6 +95,8 @@ impl PuppetCraftApp {
             theme_preset: ThemePreset::DarkStudio,
             palette: CommandPalette::default(),
             live_stage: LiveStageController::default(),
+            rig_tools: RigToolsPanel::default(),
+            timeline_tools: TimelineToolsPanel::default(),
             catalog,
             show_about: false,
             theme_applied: false,
@@ -525,8 +531,16 @@ impl eframe::App for PuppetCraftApp {
             self.pose.right_eye_open = open;
             self.pose.gaze = snap.pupil_offset;
         }
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::R)) {
+            self.rig_tools.open = !self.rig_tools.open;
+        }
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::T)) {
+            self.timeline_tools.open = !self.timeline_tools.open;
+        }
         self.live_stage.paint_overlays(ctx);
         self.live_stage.show_inspector_window(ctx);
+        self.rig_tools.show(ctx, &self.session);
+        self.timeline_tools.show(ctx, &mut self.session, &mut self.panel_state.status_message);
 
         if self.show_about {
             let about_title = self.catalog.translate("About PuppetCraft");
