@@ -55,58 +55,53 @@ impl LiveStageController {
             return;
         }
         let mut open = self.show_inspector;
-        egui::Window::new("Live Behaviors & Camera")
-            .open(&mut open)
-            .collapsible(true)
-            .resizable(true)
-            .default_width(320.0)
-            .show(ctx, |ui| {
-                if let Some(snap) = &self.last_snapshot {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("View: {:?}", snap.head_view)).color(theme::ACCENT_BLUE).strong());
-                        ui.label(format!("Blink: {:.0}%", snap.blink_closure * 100.0));
-                        ui.label(format!("Particles: {}", snap.particles.len()));
-                    });
-                    ui.separator();
+        egui::Window::new("Live Behaviors & Camera").open(&mut open).collapsible(true).resizable(true).default_width(320.0).show(ctx, |ui| {
+            if let Some(snap) = &self.last_snapshot {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("View: {:?}", snap.head_view)).color(theme::ACCENT_BLUE).strong());
+                    ui.label(format!("Blink: {:.0}%", snap.blink_closure * 100.0));
+                    ui.label(format!("Particles: {}", snap.particles.len()));
+                });
+                ui.separator();
+            }
+
+            ui.collapsing("Auto-Blink & Eye Gaze", |ui| {
+                ui.add(egui::Slider::new(&mut self.runtime.config.auto_blink.blinks_per_minute, 2.0..=60.0).text("Blinks/min"));
+                if ui.button("Blink Now").clicked() {
+                    self.runtime.blink.trigger_manual_blink();
                 }
+                ui.add(egui::Slider::new(&mut self.runtime.config.eye_gaze.smoothing, 0.0..=0.95).text("Gaze smoothing"));
+            });
 
-                ui.collapsing("Auto-Blink & Eye Gaze", |ui| {
-                    ui.add(egui::Slider::new(&mut self.runtime.config.auto_blink.blinks_per_minute, 2.0..=60.0).text("Blinks/min"));
-                    if ui.button("Blink Now").clicked() {
-                        self.runtime.blink.trigger_manual_blink();
-                    }
-                    ui.add(egui::Slider::new(&mut self.runtime.config.eye_gaze.smoothing, 0.0..=0.95).text("Gaze smoothing"));
+            ui.collapsing("Head Turner & Jaw", |ui| {
+                ui.add(egui::Slider::new(&mut self.simulated_yaw, -1.0..=1.0).text("Head Yaw"));
+                ui.add(egui::Slider::new(&mut self.simulated_pitch, -1.0..=1.0).text("Head Pitch"));
+                ui.add(egui::Slider::new(&mut self.simulated_amplitude, 0.0..=1.0).text("Jaw Speech Amp"));
+                ui.add(egui::Slider::new(&mut self.runtime.config.jaw.max_drop_px, 0.0..=60.0).text("Max Jaw Drop"));
+            });
+
+            ui.collapsing("Dragger, Cycle & Particles", |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.runtime.config.dragger.after_drag, AfterDrag::ReturnToRest, "Return to Rest");
+                    ui.selectable_value(&mut self.runtime.config.dragger.after_drag, AfterDrag::HoldInPlace, "Hold in Place");
                 });
-
-                ui.collapsing("Head Turner & Jaw", |ui| {
-                    ui.add(egui::Slider::new(&mut self.simulated_yaw, -1.0..=1.0).text("Head Yaw"));
-                    ui.add(egui::Slider::new(&mut self.simulated_pitch, -1.0..=1.0).text("Head Pitch"));
-                    ui.add(egui::Slider::new(&mut self.simulated_amplitude, 0.0..=1.0).text("Jaw Speech Amp"));
-                    ui.add(egui::Slider::new(&mut self.runtime.config.jaw.max_drop_px, 0.0..=60.0).text("Max Jaw Drop"));
-                });
-
-                ui.collapsing("Dragger, Cycle & Particles", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.runtime.config.dragger.after_drag, AfterDrag::ReturnToRest, "Return to Rest");
-                        ui.selectable_value(&mut self.runtime.config.dragger.after_drag, AfterDrag::HoldInPlace, "Hold in Place");
-                    });
-                    if ui.button("Trigger Cycle Layers").clicked() {
-                        self.runtime.cycle.trigger_start(4, self.runtime.config.cycle);
-                    }
-                    ui.checkbox(&mut self.runtime.config.particles_emitting, "Emit Particles");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.runtime.config.particles.mode, EmitterMode::Cannon, "Cannon");
-                        ui.selectable_value(&mut self.runtime.config.particles.mode, EmitterMode::Snowfall, "Snowfall");
-                    });
-                });
-
-                ui.collapsing("Camera2D & Stage Guides", |ui| {
-                    ui.add(egui::Slider::new(&mut self.runtime.camera.zoom, 0.25..=4.0).text("Zoom"));
-                    ui.add(egui::Slider::new(&mut self.runtime.config.camera_shake_px, 0.0..=12.0).text("Handheld Shake"));
-                    ui.checkbox(&mut self.show_safe_zones, "Broadcast Safe Zone");
-                    ui.checkbox(&mut self.show_rule_of_thirds, "Rule of Thirds Grid");
+                if ui.button("Trigger Cycle Layers").clicked() {
+                    self.runtime.cycle.trigger_start(4, self.runtime.config.cycle);
+                }
+                ui.checkbox(&mut self.runtime.config.particles_emitting, "Emit Particles");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.runtime.config.particles.mode, EmitterMode::Cannon, "Cannon");
+                    ui.selectable_value(&mut self.runtime.config.particles.mode, EmitterMode::Snowfall, "Snowfall");
                 });
             });
+
+            ui.collapsing("Camera2D & Stage Guides", |ui| {
+                ui.add(egui::Slider::new(&mut self.runtime.camera.zoom, 0.25..=4.0).text("Zoom"));
+                ui.add(egui::Slider::new(&mut self.runtime.config.camera_shake_px, 0.0..=12.0).text("Handheld Shake"));
+                ui.checkbox(&mut self.show_safe_zones, "Broadcast Safe Zone");
+                ui.checkbox(&mut self.show_rule_of_thirds, "Rule of Thirds Grid");
+            });
+        });
         self.show_inspector = open;
     }
 
