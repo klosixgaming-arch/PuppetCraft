@@ -1,3 +1,8 @@
+pub mod calibration;
+pub mod events;
+
+pub use calibration::{OneEuroFilter, PoseCalibrator};
+pub use events::{ControlBinding, ControlEvent, ControlRouter, TriggerRoute};
 use puppetcraft_geom::Vec2;
 use serde::{Deserialize, Serialize};
 

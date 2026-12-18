@@ -1,10 +1,14 @@
 pub mod blend;
+pub mod export;
 pub mod raster;
+pub mod spritesheet;
 
 pub use blend::{BlendMode, blend_rgba, linear_to_srgb, srgb_to_linear};
+pub use export::{encode_pam, encode_ppm, encode_tga};
 use puppetcraft_doc::{Document, EvaluatedFrame};
 use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::{PartTag, PuppetLayer};
+pub use spritesheet::{SpriteRect, SpriteSheet, pack_sprite_sheet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameBuffer {

@@ -7,7 +7,7 @@ Every user-facing operation in PuppetCraft is backed by a deterministic `puppetc
 | Project | New Project | `doc.new` | Yes | Parity |
 | Project | Open Project | `doc.open` | Yes | Parity |
 | Project | Save Project | `doc.save` | Yes | Parity |
-| Project | Rename Project | `doc.set_title` | Yes | Parity |
+| Project | Rename Project | `doc.rename` | Yes | Parity |
 | Project | Crash-Recovery Autosave | `autosave.write` / `autosave.recover` / `autosave.discard` | Yes | Parity |
 | Project | Recent Projects | `recent.list` / `recent.record` / `recent.clear` | Yes | Parity |
 | Edit | Undo / Redo | `edit.undo` / `edit.redo` | Yes | Parity |

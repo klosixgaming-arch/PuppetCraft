@@ -13,6 +13,7 @@ const PATH_COMMANDS: &[(&str, &str)] = &[
     ("lipsync.head_motion", "path"),
     ("scene.snapshot", "path"),
     ("scene.export_sequence", "out_dir"),
+    ("scene.export_spritesheet", "path"),
     ("autosave.write", "path"),
     ("autosave.recover", "path"),
     ("autosave.discard", "path"),
@@ -70,7 +71,7 @@ fn stress_undo_redo_and_autosave_burst() {
     let mut session = Session::new(Document::sample());
     for i in 0..50_u32 {
         let title = format!("Stress Title {i}");
-        let _ = session.execute("doc.set_title", &serde_json::json!({ "title": title }));
+        let _ = session.execute("doc.rename", &serde_json::json!({ "title": title }));
     }
     for _ in 0..60 {
         let _ = session.execute("edit.undo", &serde_json::json!({}));

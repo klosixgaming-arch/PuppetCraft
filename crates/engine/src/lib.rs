@@ -1,9 +1,13 @@
 pub mod autosave;
+pub mod bundle;
 pub mod i18n;
+pub mod macro_runner;
 pub mod recent;
 
 #[cfg(test)]
 mod audit_tests;
+#[cfg(test)]
+mod stress_tests;
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +16,7 @@ use puppetcraft_doc::{Document, MarkerKind, Scene, Take, TakePayload, Timeline, 
 use puppetcraft_lipsync::{
     LipSyncError, Viseme, compute_head_motion_from_speech, compute_viseme_track, decode_audio_auto, parse_subtitles, viseme_track_from_cues,
 };
-use puppetcraft_render::{encode_png, render_frame};
+use puppetcraft_render::{encode_png, pack_sprite_sheet, render_frame};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use puppetcraft_rig::validate_puppet;
 use serde::{Deserialize, Serialize};
@@ -232,6 +236,21 @@ impl Session {
                 description: "Merge unlocked takes on a track into a single combined take.".to_owned(),
             },
             CommandSpec {
+                id: "scene.export_spritesheet".to_owned(),
+                label: "Export Sprite Sheet".to_owned(),
+                description: "Pack a rendered frame range into a PNG sprite sheet and JSON atlas.".to_owned(),
+            },
+            CommandSpec {
+                id: "doc.asset_manifest".to_owned(),
+                label: "Build Asset Manifest".to_owned(),
+                description: "Verify external asset files and compute FNV-1a integrity digests.".to_owned(),
+            },
+            CommandSpec {
+                id: "engine.run_batch".to_owned(),
+                label: "Run Atomic Batch".to_owned(),
+                description: "Execute a sequence of engine commands atomically with rollback on failure.".to_owned(),
+            },
+            CommandSpec {
                 id: "scene.new".to_owned(),
                 label: "New Scene".to_owned(),
                 description: "Add a new empty scene and switch to it.".to_owned(),
@@ -445,6 +464,46 @@ impl Session {
                 self.push_undo();
                 let merged_id = self.document.scenes.get_mut(self.document.active_scene).and_then(|s| s.timeline.merge_takes(TrackKind::LipSync));
                 Ok(serde_json::json!({ "ok": true, "merged_id": merged_id }))
+            }
+            "scene.export_spritesheet" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let start = args.get("start_frame").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let end = args.get("end_frame").and_then(serde_json::Value::as_u64).unwrap_or(start).min(start.saturating_add(120));
+                let cols = args.get("columns").and_then(serde_json::Value::as_u64).unwrap_or(4).clamp(1, 32) as u32;
+                let png_path = Path::new(path_str);
+                let atlas_path = png_path.with_extension("json");
+                self.access.check_write(png_path)?;
+                self.access.check_write(&atlas_path)?;
+                let mut frames = Vec::new();
+                for f in start..=end {
+                    let eval = self.document.evaluate(f, FacePose::neutral(), Viseme::Neutral);
+                    frames.push(render_frame(&self.document, &eval));
+                }
+                let sheet = pack_sprite_sheet(&frames, cols);
+                std::fs::write(png_path, encode_png(&sheet.image))?;
+                std::fs::write(&atlas_path, sheet.to_atlas_json())?;
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "frames": sheet.rects.len(),
+                    "width": sheet.image.width,
+                    "height": sheet.image.height,
+                    "atlas_path": atlas_path.to_string_lossy()
+                }))
+            }
+            "doc.asset_manifest" => {
+                let paths: Vec<String> = args
+                    .get("paths")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+                    .unwrap_or_default();
+                let manifest = bundle::build_manifest(&paths, &self.access)?;
+                Ok(serde_json::to_value(manifest)?)
+            }
+            "engine.run_batch" => {
+                let raw_steps = args.get("steps").ok_or(EngineError::MissingArgument("steps"))?;
+                let steps: Vec<macro_runner::BatchStep> = serde_json::from_value(raw_steps.clone())?;
+                let results = macro_runner::run_batch_atomic(self, &steps)?;
+                Ok(serde_json::json!({ "ok": true, "results": results }))
             }
             "lipsync.compute" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;

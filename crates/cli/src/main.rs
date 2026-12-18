@@ -43,6 +43,29 @@ enum CliCommand {
         #[arg(long)]
         out_dir: PathBuf,
     },
+    /// Validate puppets in the active scene and print rig diagnostics as JSON.
+    Validate,
+    /// Compute Lip Sync viseme keys from an SRT or WebVTT transcript file.
+    TranscriptLipsync {
+        /// Path to a `.srt` or `.vtt` subtitle file.
+        path: PathBuf,
+    },
+    /// Export a rendered frame range as a grid PNG sprite sheet + JSON atlas.
+    ExportSpritesheet {
+        #[arg(long, default_value_t = 0)]
+        start: u64,
+        #[arg(long, default_value_t = 7)]
+        end: u64,
+        #[arg(long, default_value_t = 4)]
+        columns: u64,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Execute a JSON batch script of engine commands atomically.
+    Batch {
+        /// Path to a JSON file containing an array of `{ "command": ..., "args": ... }` steps.
+        path: PathBuf,
+    },
     /// Start the MCP automation entry point (requires explicit read and write roots).
     Mcp {
         #[arg(long)]
@@ -145,6 +168,37 @@ fn main() -> ExitCode {
                 }
             }
         }
+        CliCommand::Validate => {
+            let mut session = Session::default();
+            run_and_print(&mut session, "puppet.validate", &serde_json::json!({}), "validate")
+        }
+        CliCommand::TranscriptLipsync { path } => {
+            let mut session = Session::default();
+            run_and_print(&mut session, "lipsync.from_transcript", &serde_json::json!({ "path": path.to_string_lossy() }), "transcript-lipsync")
+        }
+        CliCommand::ExportSpritesheet { start, end, columns, out } => {
+            let mut session = Session::default();
+            let args = serde_json::json!({ "start_frame": start, "end_frame": end, "columns": columns, "path": out.to_string_lossy() });
+            run_and_print(&mut session, "scene.export_spritesheet", &args, "export-spritesheet")
+        }
+        CliCommand::Batch { path } => {
+            let raw = match std::fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("puppetcraft-cli batch: failed to read {}: {err}", path.display());
+                    return ExitCode::FAILURE;
+                }
+            };
+            let steps: serde_json::Value = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(err) => {
+                    eprintln!("puppetcraft-cli batch: invalid JSON: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut session = Session::default();
+            run_and_print(&mut session, "engine.run_batch", &serde_json::json!({ "steps": steps }), "batch")
+        }
         CliCommand::Mcp { automation_read_root, automation_write_root } => {
             let (Some(read_root), Some(write_root)) = (automation_read_root, automation_write_root) else {
                 eprintln!("puppetcraft-cli mcp: refusing to start without both --automation-read-root and --automation-write-root");
@@ -157,6 +211,25 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+    }
+}
+
+fn run_and_print(session: &mut Session, command: &str, args: &serde_json::Value, label: &str) -> ExitCode {
+    match session.execute(command, args) {
+        Ok(result) => match serde_json::to_string_pretty(&result) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("puppetcraft-cli {label}: failed to serialize result: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("puppetcraft-cli {label}: {err}");
+            ExitCode::FAILURE
         }
     }
 }
