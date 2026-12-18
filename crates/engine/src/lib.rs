@@ -1,3 +1,9 @@
+pub mod autosave;
+pub mod i18n;
+
+#[cfg(test)]
+mod audit_tests;
+
 use std::path::{Path, PathBuf};
 
 use puppetcraft_capture::FacePose;
@@ -107,6 +113,21 @@ impl Session {
                 description: "Open a .puppetcraft JSON project file.".to_owned(),
             },
             CommandSpec {
+                id: "autosave.write".to_owned(),
+                label: "Write Autosave".to_owned(),
+                description: "Write an atomic crash-recovery autosave next to a project path.".to_owned(),
+            },
+            CommandSpec {
+                id: "autosave.recover".to_owned(),
+                label: "Recover Autosave".to_owned(),
+                description: "Recover a document from an existing crash-recovery autosave.".to_owned(),
+            },
+            CommandSpec {
+                id: "autosave.discard".to_owned(),
+                label: "Discard Autosave".to_owned(),
+                description: "Delete a crash-recovery autosave file.".to_owned(),
+            },
+            CommandSpec {
                 id: "puppet.import".to_owned(),
                 label: "Import Puppet".to_owned(),
                 description: "Import a layered PSD or SVG artwork file into the active scene.".to_owned(),
@@ -180,6 +201,23 @@ impl Session {
                 self.push_undo();
                 self.document = envelope.document;
                 Ok(serde_json::json!({ "ok": true, "title": self.document.title, "scenes": self.document.scenes.len() }))
+            }
+            "autosave.write" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let saved = autosave::write_atomic(&self.document, Path::new(path_str), &self.access)?;
+                Ok(serde_json::json!({ "ok": true, "autosave_path": saved.to_string_lossy() }))
+            }
+            "autosave.recover" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let doc = autosave::recover(Path::new(path_str), &self.access)?;
+                self.push_undo();
+                self.document = doc;
+                Ok(serde_json::json!({ "ok": true, "title": self.document.title }))
+            }
+            "autosave.discard" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let removed = autosave::discard(Path::new(path_str), &self.access)?;
+                Ok(serde_json::json!({ "ok": true, "removed": removed }))
             }
             "lipsync.compute" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
