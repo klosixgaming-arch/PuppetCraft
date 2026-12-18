@@ -198,6 +198,7 @@ mod tests {
     #[test]
     fn timeline_ops_trim_ripple_insert_sequence_and_merge() {
         let mut tl = Timeline::default();
+        tl.takes.clear();
         tl.takes.push(dummy_take("a", 0, 20));
         tl.takes.push(dummy_take("b", 30, 50));
 
