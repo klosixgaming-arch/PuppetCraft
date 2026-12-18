@@ -10,6 +10,7 @@ const PATH_COMMANDS: &[(&str, &str)] = &[
     ("puppet.import", "path"),
     ("lipsync.compute", "path"),
     ("lipsync.from_transcript", "path"),
+    ("lipsync.head_motion", "path"),
     ("scene.snapshot", "path"),
     ("scene.export_sequence", "out_dir"),
     ("autosave.write", "path"),

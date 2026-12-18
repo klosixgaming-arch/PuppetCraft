@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use puppetcraft_capture::FacePose;
 use puppetcraft_doc::{Document, MarkerKind, Scene, Take, TakePayload, Timeline, TrackKind};
-use puppetcraft_lipsync::{LipSyncError, Viseme, compute_viseme_track, decode_audio_auto, parse_subtitles, viseme_track_from_cues};
+use puppetcraft_lipsync::{
+    LipSyncError, Viseme, compute_head_motion_from_speech, compute_viseme_track, decode_audio_auto, parse_subtitles, viseme_track_from_cues,
+};
 use puppetcraft_render::{encode_png, render_frame};
 use puppetcraft_rig::import::{ImportError, import_bytes};
 use puppetcraft_rig::validate_puppet;
@@ -190,6 +192,46 @@ impl Session {
                 description: "Parse an SRT or WebVTT subtitle file or text into a Lip Sync viseme take.".to_owned(),
             },
             CommandSpec {
+                id: "lipsync.head_motion".to_owned(),
+                label: "Compute Head Movement from Speech".to_owned(),
+                description: "Derive subtle head nod and tilt keyframes from WAV/AIFF speech energy.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.trim_in".to_owned(),
+                label: "Trim Take In".to_owned(),
+                description: "Trim the start frame of a timeline take.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.trim_out".to_owned(),
+                label: "Trim Take Out".to_owned(),
+                description: "Trim the end frame of a timeline take.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.blend_take".to_owned(),
+                label: "Blend Take".to_owned(),
+                description: "Configure blend-in and blend-out frames on a timeline take.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.ripple_delete".to_owned(),
+                label: "Ripple Delete".to_owned(),
+                description: "Delete a frame range and shift subsequent takes and markers left.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.insert_time".to_owned(),
+                label: "Insert Time".to_owned(),
+                description: "Insert empty frames at a timeline position and shift later takes right.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.sequence_takes".to_owned(),
+                label: "Sequence Takes".to_owned(),
+                description: "Arrange unlocked takes on a track end-to-end with an optional frame gap.".to_owned(),
+            },
+            CommandSpec {
+                id: "timeline.merge_takes".to_owned(),
+                label: "Merge Takes".to_owned(),
+                description: "Merge unlocked takes on a track into a single combined take.".to_owned(),
+            },
+            CommandSpec {
                 id: "scene.new".to_owned(),
                 label: "New Scene".to_owned(),
                 description: "Add a new empty scene and switch to it.".to_owned(),
@@ -341,6 +383,71 @@ impl Session {
                     });
                 }
                 Ok(serde_json::json!({ "ok": true, "cues": cues.len(), "keys": key_count }))
+            }
+            "lipsync.head_motion" => {
+                let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;
+                let path = Path::new(path_str);
+                self.access.check_read(path)?;
+                let bytes = std::fs::read(path)?;
+                let audio = decode_audio_auto(&bytes)?;
+                let fps = self.document.scenes.get(self.document.active_scene).map_or(24.0, |s| s.fps);
+                let strength = args.get("strength").and_then(serde_json::Value::as_f64).unwrap_or(1.0) as f32;
+                let keys = compute_head_motion_from_speech(&audio, fps, strength);
+                Ok(serde_json::json!({ "ok": true, "keys": keys }))
+            }
+            "timeline.trim_in" => {
+                let take_id = args.get("take_id").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("take_id"))?;
+                let frame = args.get("frame").and_then(serde_json::Value::as_u64).ok_or(EngineError::MissingArgument("frame"))?;
+                self.push_undo();
+                let updated = self.document.scenes.get_mut(self.document.active_scene).is_some_and(|s| s.timeline.trim_in(take_id, frame));
+                Ok(serde_json::json!({ "ok": true, "updated": updated }))
+            }
+            "timeline.trim_out" => {
+                let take_id = args.get("take_id").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("take_id"))?;
+                let frame = args.get("frame").and_then(serde_json::Value::as_u64).ok_or(EngineError::MissingArgument("frame"))?;
+                self.push_undo();
+                let updated = self.document.scenes.get_mut(self.document.active_scene).is_some_and(|s| s.timeline.trim_out(take_id, frame));
+                Ok(serde_json::json!({ "ok": true, "updated": updated }))
+            }
+            "timeline.blend_take" => {
+                let take_id = args.get("take_id").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("take_id"))?;
+                let blend_in = args.get("blend_in").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let blend_out = args.get("blend_out").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                self.push_undo();
+                let updated = self
+                    .document
+                    .scenes
+                    .get_mut(self.document.active_scene)
+                    .is_some_and(|s| s.timeline.set_take_blend(take_id, blend_in, blend_out));
+                Ok(serde_json::json!({ "ok": true, "updated": updated }))
+            }
+            "timeline.ripple_delete" => {
+                let start = args.get("start_frame").and_then(serde_json::Value::as_u64).ok_or(EngineError::MissingArgument("start_frame"))?;
+                let end = args.get("end_frame").and_then(serde_json::Value::as_u64).ok_or(EngineError::MissingArgument("end_frame"))?;
+                self.push_undo();
+                let removed = self.document.scenes.get_mut(self.document.active_scene).map_or(0, |s| s.timeline.ripple_delete(start, end));
+                Ok(serde_json::json!({ "ok": true, "removed_frames": removed }))
+            }
+            "timeline.insert_time" => {
+                let at = args.get("at_frame").and_then(serde_json::Value::as_u64).ok_or(EngineError::MissingArgument("at_frame"))?;
+                let frames = args.get("frames").and_then(serde_json::Value::as_u64).ok_or(EngineError::MissingArgument("frames"))?;
+                self.push_undo();
+                if let Some(scene) = self.document.scenes.get_mut(self.document.active_scene) {
+                    scene.timeline.insert_time(at, frames);
+                }
+                Ok(serde_json::json!({ "ok": true, "inserted_frames": frames }))
+            }
+            "timeline.sequence_takes" => {
+                let gap = args.get("gap_frames").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                self.push_undo();
+                let count =
+                    self.document.scenes.get_mut(self.document.active_scene).map_or(0, |s| s.timeline.sequence_takes(TrackKind::LipSync, gap));
+                Ok(serde_json::json!({ "ok": true, "sequenced": count }))
+            }
+            "timeline.merge_takes" => {
+                self.push_undo();
+                let merged_id = self.document.scenes.get_mut(self.document.active_scene).and_then(|s| s.timeline.merge_takes(TrackKind::LipSync));
+                Ok(serde_json::json!({ "ok": true, "merged_id": merged_id }))
             }
             "lipsync.compute" => {
                 let path_str = args.get("path").and_then(serde_json::Value::as_str).ok_or(EngineError::MissingArgument("path"))?;

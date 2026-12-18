@@ -1,5 +1,7 @@
+pub mod head_motion;
 pub mod transcript;
 
+pub use head_motion::{HeadMotionKey, compute_head_motion_from_speech};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 pub use transcript::{TranscriptCue, parse_subtitles, text_to_visemes, viseme_track_from_cues};

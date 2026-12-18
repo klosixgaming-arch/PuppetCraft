@@ -1,4 +1,5 @@
 pub mod timeline;
+pub mod timeline_ops;
 
 use puppetcraft_capture::FacePose;
 use puppetcraft_lipsync::Viseme;
