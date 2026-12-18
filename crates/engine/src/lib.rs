@@ -326,20 +326,19 @@ impl Session {
                 let key_count = keys.len();
                 self.push_undo();
                 if let Some(scene) = self.document.scenes.get_mut(self.document.active_scene) {
-                    let track_id = if let Some(track) = scene.timeline.tracks.iter().find(|t| t.kind == TrackKind::LipSync) {
-                        track.id.clone()
-                    } else {
-                        scene.timeline.add_track(TrackKind::LipSync, "Lip Sync")
-                    };
-                    let take = Take {
-                        id: format!("take-transcript-{}", scene.timeline.playhead_frame),
-                        label: "Transcript Lip Sync".to_owned(),
+                    let take_id = format!("take-transcript-{}", scene.timeline.takes.len() + 1);
+                    scene.timeline.takes.push(Take {
+                        id: take_id,
+                        track: TrackKind::LipSync,
+                        name: "Transcript Lip Sync".to_owned(),
                         start_frame: 0,
                         end_frame,
+                        blend_in_frames: 0,
+                        blend_out_frames: 0,
                         muted: false,
-                        payload: TakePayload::LipSync { keys },
-                    };
-                    let _ = scene.timeline.add_take(&track_id, take);
+                        locked: false,
+                        payload: TakePayload::LipSync(keys),
+                    });
                 }
                 Ok(serde_json::json!({ "ok": true, "cues": cues.len(), "keys": key_count }))
             }
