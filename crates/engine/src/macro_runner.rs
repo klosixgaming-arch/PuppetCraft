@@ -36,7 +36,7 @@ mod tests {
         let mut session = Session::new(Document::sample());
         let original_title = session.document.title.clone();
         let steps = vec![
-            BatchStep { command: "doc.set_title".to_owned(), args: serde_json::json!({ "title": "Mutated" }) },
+            BatchStep { command: "doc.rename".to_owned(), args: serde_json::json!({ "title": "Mutated" }) },
             BatchStep { command: "unknown.command".to_owned(), args: serde_json::json!({}) },
         ];
         assert!(run_batch_atomic(&mut session, &steps).is_err());

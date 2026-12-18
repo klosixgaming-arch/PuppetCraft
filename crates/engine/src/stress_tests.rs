@@ -160,7 +160,7 @@ fn stress_render_exporters_camera_curves_audio_and_batch() {
 
     let mut session = Session::new(Document::sample());
     let steps = vec![
-        BatchStep { command: "doc.set_title".to_owned(), args: serde_json::json!({ "title": "Batch OK" }) },
+        BatchStep { command: "doc.rename".to_owned(), args: serde_json::json!({ "title": "Batch OK" }) },
         BatchStep { command: "puppet.validate".to_owned(), args: serde_json::json!({}) },
     ];
     let res = run_batch_atomic(&mut session, &steps).expect("atomic batch");
