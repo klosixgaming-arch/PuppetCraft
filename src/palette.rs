@@ -80,6 +80,7 @@ impl CommandPalette {
         }
 
         let mut still_open = self.open;
+        let mut clicked_close = false;
         egui::Window::new("Command Palette")
             .open(&mut still_open)
             .collapsible(false)
@@ -113,12 +114,12 @@ impl CommandPalette {
                             .interact(egui::Sense::click());
                         if row.clicked() {
                             outcome = Some(action.clone());
-                            still_open = false;
+                            clicked_close = true;
                         }
                     }
                 });
             });
-        self.open = still_open;
+        self.open = still_open && !clicked_close;
         outcome
     }
 }
