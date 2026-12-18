@@ -14,6 +14,8 @@ const PATH_COMMANDS: &[(&str, &str)] = &[
     ("scene.snapshot", "path"),
     ("scene.export_sequence", "out_dir"),
     ("scene.export_spritesheet", "path"),
+    ("scene.export_apng", "path"),
+    ("scene.export_gif", "path"),
     ("autosave.write", "path"),
     ("autosave.recover", "path"),
     ("autosave.discard", "path"),

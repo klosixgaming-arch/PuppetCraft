@@ -61,6 +61,24 @@ enum CliCommand {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Export a rendered frame range as an Animated PNG (APNG).
+    ExportApng {
+        #[arg(long, default_value_t = 0)]
+        start: u64,
+        #[arg(long, default_value_t = 23)]
+        end: u64,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Export a rendered frame range as an Animated GIF89a.
+    ExportGif {
+        #[arg(long, default_value_t = 0)]
+        start: u64,
+        #[arg(long, default_value_t = 23)]
+        end: u64,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Execute a JSON batch script of engine commands atomically.
     Batch {
         /// Path to a JSON file containing an array of `{ "command": ..., "args": ... }` steps.
@@ -180,6 +198,16 @@ fn main() -> ExitCode {
             let mut session = Session::default();
             let args = serde_json::json!({ "start_frame": start, "end_frame": end, "columns": columns, "path": out.to_string_lossy() });
             run_and_print(&mut session, "scene.export_spritesheet", &args, "export-spritesheet")
+        }
+        CliCommand::ExportApng { start, end, out } => {
+            let mut session = Session::default();
+            let args = serde_json::json!({ "start_frame": start, "end_frame": end, "path": out.to_string_lossy() });
+            run_and_print(&mut session, "scene.export_apng", &args, "export-apng")
+        }
+        CliCommand::ExportGif { start, end, out } => {
+            let mut session = Session::default();
+            let args = serde_json::json!({ "start_frame": start, "end_frame": end, "path": out.to_string_lossy() });
+            run_and_print(&mut session, "scene.export_gif", &args, "export-gif")
         }
         CliCommand::Batch { path } => {
             let raw = match std::fs::read_to_string(&path) {
