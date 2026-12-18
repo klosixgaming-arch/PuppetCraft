@@ -68,9 +68,9 @@ fn stress_undo_redo_and_autosave_burst() {
         let _ = session.execute("doc.set_title", &serde_json::json!({ "title": title }));
     }
     for _ in 0..60 {
-        let _ = session.undo();
+        let _ = session.execute("edit.undo", &serde_json::json!({}));
     }
     for _ in 0..60 {
-        let _ = session.redo();
+        let _ = session.execute("edit.redo", &serde_json::json!({}));
     }
 }
