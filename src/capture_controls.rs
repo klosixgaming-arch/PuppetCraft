@@ -19,13 +19,7 @@ pub struct CaptureControlsPanel {
 
 impl Default for CaptureControlsPanel {
     fn default() -> Self {
-        Self {
-            open: false,
-            pipeline: CapturePipeline::default(),
-            stream_server: None,
-            stream_port: 8787,
-            last_event_label: "None".to_owned(),
-        }
+        Self { open: false, pipeline: CapturePipeline::default(), stream_server: None, stream_port: 8787, last_event_label: "None".to_owned() }
     }
 }
 
