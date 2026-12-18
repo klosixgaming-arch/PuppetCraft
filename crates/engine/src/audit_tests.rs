@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use puppetcraft_doc::Document;
+
 use crate::{AccessPolicy, Session};
 
 const PATH_COMMANDS: &[(&str, &str)] = &[
@@ -14,6 +16,12 @@ const PATH_COMMANDS: &[(&str, &str)] = &[
     ("autosave.discard", "path"),
 ];
 
+fn sandboxed_session() -> Session {
+    let mut session = Session::new(Document::sample());
+    session.access = AccessPolicy { read_roots: vec![PathBuf::from("/sandbox/read")], write_roots: vec![PathBuf::from("/sandbox/write")] };
+    session
+}
+
 #[test]
 fn panic_hunt_every_command() {
     let hostile_payloads = [
@@ -25,8 +33,7 @@ fn panic_hunt_every_command() {
 
     for spec in Session::commands() {
         for payload in &hostile_payloads {
-            let mut session = Session::default();
-            session.access = AccessPolicy { read_roots: vec![PathBuf::from("/sandbox/read")], write_roots: vec![PathBuf::from("/sandbox/write")] };
+            let mut session = sandboxed_session();
             let _ = session.execute(&spec.id, payload);
         }
     }
@@ -37,8 +44,7 @@ fn path_commands_enforce_access_policy() {
     let commands = Session::commands();
     for &(cmd_id, param_name) in PATH_COMMANDS {
         assert!(commands.iter().any(|c| c.id == cmd_id), "PATH_COMMANDS entry {cmd_id} is not registered in Session::commands()");
-        let mut session = Session::default();
-        session.access = AccessPolicy { read_roots: vec![PathBuf::from("/sandbox/read")], write_roots: vec![PathBuf::from("/sandbox/write")] };
+        let mut session = sandboxed_session();
         let args = serde_json::json!({ param_name: "/etc/outside-sandbox-probe" });
         let result = session.execute(cmd_id, &args);
         assert!(result.is_err(), "command {cmd_id} must reject path outside AccessPolicy roots");
