@@ -1,14 +1,23 @@
 mod app;
+mod behavior_list;
 mod capture_controls;
+mod dialogs;
 mod home;
 mod live_stage;
 mod menu;
+mod number_field;
 mod palette;
 mod panels;
+mod project_list;
+mod rig_canvas;
 mod rig_tools;
+mod selection_properties;
+mod shortcuts;
 mod theme;
 mod theme_file;
 mod timeline_tools;
+mod timeline_view;
+mod transport_bar;
 mod workspace;
 
 #[cfg(test)]

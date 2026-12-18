@@ -40,6 +40,51 @@ impl CaptureSource for StaticCaptureSource {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoseSmoother {
+    pub tau_seconds: f32,
+    smoothed: Option<FacePose>,
+}
+
+impl Default for PoseSmoother {
+    fn default() -> Self {
+        Self { tau_seconds: 0.1, smoothed: None }
+    }
+}
+
+impl PoseSmoother {
+    #[must_use]
+    pub fn new(tau_seconds: f32) -> Self {
+        Self { tau_seconds: tau_seconds.max(0.0), smoothed: None }
+    }
+
+    pub fn step(&mut self, next: FacePose, dt_seconds: f32) -> FacePose {
+        let alpha = if self.tau_seconds <= 0.0 { 1.0 } else { 1.0 - (-dt_seconds.max(0.0) / self.tau_seconds).exp() };
+        let out = self.smoothed.map_or(next, |prev| lerp_face_pose(prev, next, alpha));
+        self.smoothed = Some(out);
+        out
+    }
+
+    pub fn reset(&mut self) {
+        self.smoothed = None;
+    }
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_face_pose(a: FacePose, b: FacePose, t: f32) -> FacePose {
+    FacePose {
+        head_offset: Vec2::new(lerp(a.head_offset.x, b.head_offset.x, t), lerp(a.head_offset.y, b.head_offset.y, t)),
+        head_tilt_rad: lerp(a.head_tilt_rad, b.head_tilt_rad, t),
+        left_eye_open: lerp(a.left_eye_open, b.left_eye_open, t),
+        right_eye_open: lerp(a.right_eye_open, b.right_eye_open, t),
+        gaze: Vec2::new(lerp(a.gaze.x, b.gaze.x, t), lerp(a.gaze.y, b.gaze.y, t)),
+        brow_raise: lerp(a.brow_raise, b.brow_raise, t),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

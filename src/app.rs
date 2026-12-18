@@ -6,16 +6,19 @@ use puppetcraft_lipsync::Viseme;
 use puppetcraft_rig::Puppet;
 
 use crate::capture_controls::CaptureControlsPanel;
+use crate::dialogs;
 use crate::home::{self, HomeAction};
 use crate::live_stage::LiveStageController;
 use crate::menu::{self, MenuAction, MenuSettings};
 use crate::palette::{CommandPalette, PaletteOutcome};
 use crate::panels::{PanelState, StudioTabViewer};
 use crate::rig_tools::RigToolsPanel;
+use crate::shortcuts::{self, Action};
 use crate::theme;
 use crate::theme_file::{self, ThemePreset};
 use crate::timeline_tools::TimelineToolsPanel;
-use crate::workspace::{WorkspaceKind, WorkspaceManager};
+use crate::timeline_view::ZoomRequest;
+use crate::workspace::{WorkspaceError, WorkspaceKind, WorkspaceManager};
 
 pub const RELEASE_STAGE: &str = "early alpha";
 
@@ -33,7 +36,7 @@ impl PathDialogKind {
         match self {
             Self::OpenProject => "Open PuppetCraft Project (.puppetcraft)",
             Self::SaveProject => "Save PuppetCraft Project (.puppetcraft)",
-            Self::ImportPuppet => "Import Layered Artwork (.psd / .svg)",
+            Self::ImportPuppet => "Import Puppet / Artwork (.psd / .svg)",
             Self::ComputeLipSync => "Compute Lip Sync from Audio (.wav / .aiff)",
             Self::TakeSnapshot => "Save Scene Snapshot (.png)",
         }
@@ -71,6 +74,11 @@ pub struct PuppetCraftApp {
     catalog: puppetcraft_engine::i18n::Catalog,
     show_about: bool,
     theme_applied: bool,
+    /// Name being typed for "Save as New Workspace".
+    workspace_name_dialog: Option<String>,
+    preferences: dialogs::PreferencesDialog,
+    /// Wall-clock time (`egui::InputState::time`) of the last playback tick while playing.
+    last_playback_tick: Option<f64>,
 }
 
 impl Default for PuppetCraftApp {
@@ -103,6 +111,9 @@ impl PuppetCraftApp {
             catalog,
             show_about: false,
             theme_applied: false,
+            workspace_name_dialog: None,
+            preferences: dialogs::PreferencesDialog::default(),
+            last_playback_tick: None,
         }
     }
     fn handle_menu_actions(&mut self, ctx: &egui::Context, actions: Vec<MenuAction>) {
@@ -134,12 +145,12 @@ impl PuppetCraftApp {
                     self.path_dialog = Some((PathDialogKind::TakeSnapshot, "snapshot.png".to_owned()));
                 }
                 MenuAction::AddMarker { stop } => {
-                    let frame = self.panel_state.playhead_frame as u64;
+                    let frame = self.session.transport().frame();
                     let _ = self.session.execute("timeline.add_marker", &serde_json::json!({ "frame": frame, "stop": stop }));
                     self.panel_state.status_message = Some(format!("Added {} marker at frame {frame}.", if stop { "stop" } else { "timeline" }));
                 }
                 MenuAction::WorkArea(wa_action) => {
-                    let frame = self.panel_state.playhead_frame as u64;
+                    let frame = self.session.transport().frame();
                     let _ = self.session.execute("timeline.work_area", &serde_json::json!({ "action": wa_action, "frame": frame }));
                 }
                 MenuAction::Undo => {
@@ -149,8 +160,23 @@ impl PuppetCraftApp {
                     let _ = self.session.execute("edit.redo", &serde_json::json!({}));
                 }
                 MenuAction::SwitchWorkspace(kind) => {
-                    self.workspaces.active = kind;
+                    self.workspaces.switch_to(kind);
                 }
+                MenuAction::SwitchCustomWorkspace(index) => {
+                    self.workspaces.switch_to_custom(index);
+                }
+                MenuAction::SaveWorkspace => {
+                    self.workspaces.save_active();
+                    self.panel_state.status_message =
+                        Some("Saved this layout into the workspace (for this session; layouts are not stored between sessions yet).".to_owned());
+                }
+                MenuAction::SaveWorkspaceAsDialog => {
+                    self.workspace_name_dialog = Some(String::new());
+                }
+                MenuAction::DeleteWorkspace => match self.workspaces.delete_active() {
+                    Ok(name) => self.panel_state.status_message = Some(format!("Deleted workspace \"{name}\".")),
+                    Err(_) => self.panel_state.status_message = Some("Built-in workspaces cannot be deleted.".to_owned()),
+                },
                 MenuAction::ResetWorkspace => {
                     self.workspaces.reset_active();
                     self.panel_state.status_message = Some(format!("Reset \"{}\" workspace layout.", self.workspaces.active.label()));
@@ -239,16 +265,93 @@ impl PuppetCraftApp {
                     if ui.small_button("⇪").on_hover_text("Export (not yet implemented)").clicked() {
                         actions.push(MenuAction::Stub("Export"));
                     }
-                    if ui.small_button("↪").on_hover_text("Redo").clicked() {
+                    if ui.small_button("↪").on_hover_text(shortcuts::with_shortcut(ui.ctx(), "Redo", Action::Redo)).clicked() {
                         actions.push(MenuAction::Redo);
                     }
-                    if ui.small_button("↩").on_hover_text("Undo").clicked() {
+                    if ui.small_button("↩").on_hover_text(shortcuts::with_shortcut(ui.ctx(), "Undo", Action::Undo)).clicked() {
                         actions.push(MenuAction::Undo);
                     }
                     ui.label(egui::RichText::new("STUDIO").color(theme::TEXT_MUTED).size(10.5).strong());
                 });
             });
         });
+    }
+}
+
+impl PuppetCraftApp {
+    /// Longest wall-clock gap one playback tick may cover, so a stalled or hidden
+    /// window does not jump the playhead far ahead when it resumes.
+    const MAX_PLAYBACK_TICK_SECS: f64 = 0.25;
+
+    fn run_transport(&mut self, command: &str) {
+        if let Err(err) = self.session.execute(command, &serde_json::json!({})) {
+            self.panel_state.status_message = Some(err.to_string());
+        }
+    }
+
+    /// Routes this frame's shortcuts: transport keys run engine commands, the rest become menu actions.
+    fn dispatch_shortcuts(&mut self, ctx: &egui::Context, menu_actions: &mut Vec<MenuAction>) {
+        for action in shortcuts::pressed(ctx) {
+            match action {
+                Action::PlayStop => self.run_transport("transport.toggle_play"),
+                Action::GoToStart => self.run_transport("transport.go_to_start"),
+                Action::PreviousFrame => self.run_transport("transport.previous_frame"),
+                Action::NextFrame => self.run_transport("transport.next_frame"),
+                Action::Undo => menu_actions.push(MenuAction::Undo),
+                Action::Redo => menu_actions.push(MenuAction::Redo),
+                Action::OpenProject => menu_actions.push(MenuAction::OpenProjectDialog),
+                Action::SaveProject => menu_actions.push(MenuAction::SaveProjectDialog),
+                Action::ImportArtwork => menu_actions.push(MenuAction::ImportPuppetDialog),
+                Action::NewScene => menu_actions.push(MenuAction::NewScene),
+                Action::TakeSnapshot => menu_actions.push(MenuAction::TakeSnapshotDialog),
+                Action::Preferences => menu_actions.push(MenuAction::ShowPreferences),
+                Action::KeyboardShortcuts => menu_actions.push(MenuAction::ShowShortcuts),
+                Action::Workspace(kind) => menu_actions.push(MenuAction::SwitchWorkspace(kind)),
+                Action::MaximizePanel => {
+                    let was_maximized = self.workspaces.is_maximized();
+                    self.workspaces.toggle_maximize(self.panel_state.hovered_panel);
+                    let key = shortcuts::binding(Action::MaximizePanel).map(|b| ctx.format_shortcut(&b.shortcut)).unwrap_or_default();
+                    if self.workspaces.is_maximized() {
+                        self.panel_state.status_message = Some(format!("Panel maximized. Press {key} again to restore the layout."));
+                    } else if was_maximized {
+                        self.panel_state.status_message = Some("Restored the panel layout.".to_owned());
+                    }
+                }
+                Action::TimelineZoomIn => self.panel_state.timeline_zoom_request = Some(ZoomRequest::In),
+                Action::TimelineZoomOut => self.panel_state.timeline_zoom_request = Some(ZoomRequest::Out),
+                Action::TimelineZoomFit => self.panel_state.timeline_zoom_request = Some(ZoomRequest::Fit),
+                Action::RigTool(tool) => {
+                    self.panel_state.active_rig_tool = tool;
+                    if !tool.implemented() {
+                        self.panel_state.status_message = Some(format!("{} is not implemented yet.", tool.label()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Advances playback from wall-clock time through `transport.advance`, and
+    /// while recording keeps one face key per new frame.
+    fn drive_playback(&mut self, ctx: &egui::Context) {
+        if !self.session.transport().playing() {
+            self.last_playback_tick = None;
+            return;
+        }
+        let now = ctx.input(|input| input.time);
+        if let Some(previous) = self.last_playback_tick {
+            let before = self.session.transport().frame();
+            let seconds = (now - previous).clamp(0.0, Self::MAX_PLAYBACK_TICK_SECS);
+            if let Err(err) = self.session.execute("transport.advance", &serde_json::json!({ "seconds": seconds })) {
+                self.panel_state.status_message = Some(err.to_string());
+            }
+            let after = self.session.transport().frame();
+            if self.panel_state.recording && after != before {
+                let local_frame = after.saturating_sub(self.panel_state.record_start_frame);
+                self.panel_state.recorded_face_keys.push((local_frame, self.pose));
+            }
+        }
+        self.last_playback_tick = Some(now);
+        ctx.request_repaint();
     }
 }
 
@@ -261,7 +364,14 @@ impl eframe::App for PuppetCraftApp {
 
         if !ctx.wants_keyboard_input() {
             let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
-            let (left_held, right_held) = ctx.input(|i| (i.key_down(egui::Key::ArrowLeft), i.key_down(egui::Key::ArrowRight)));
+            // Ctrl/Cmd+arrows step frames, so they do not walk.
+            let control_focused = ctx.memory(|m| m.focused().is_some());
+            let (left_held, right_held) = ctx.input(|i| {
+                let stepping = i.modifiers.command;
+                // Arrow keys on a focused control (the layer tree, the rulers) do not walk.
+                let walk = !stepping && !control_focused;
+                (walk && i.key_down(egui::Key::ArrowLeft), walk && i.key_down(egui::Key::ArrowRight))
+            });
             let dir = match (left_held, right_held) {
                 (true, false) => -1.0_f32,
                 (false, true) => 1.0_f32,
@@ -293,77 +403,22 @@ impl eframe::App for PuppetCraftApp {
             }
         }
 
-        if self.panel_state.playing {
-            let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
-            if let Some(scene) = self.session.document.scenes.get(self.session.document.active_scene) {
-                let prev_frame = self.panel_state.playhead_frame as u64;
-                self.panel_state.playhead_frame += dt * scene.fps;
-                let max_frame =
-                    if scene.timeline.work_area.enabled { scene.timeline.work_area.end_frame } else { scene.timeline.duration_frames }.max(1) as f32;
-                let min_frame = if scene.timeline.work_area.enabled { scene.timeline.work_area.start_frame as f32 } else { 0.0 };
-                if self.panel_state.playhead_frame >= max_frame {
-                    self.panel_state.playhead_frame = min_frame;
-                }
-                let next_frame = self.panel_state.playhead_frame as u64;
-                if self.panel_state.recording && next_frame != prev_frame {
-                    let local_frame = next_frame.saturating_sub(self.panel_state.record_start_frame);
-                    self.panel_state.recorded_face_keys.push((local_frame, self.pose));
-                }
-                if next_frame != prev_frame && scene.timeline.has_stop_marker_at(next_frame) {
-                    self.panel_state.playing = false;
-                }
-            }
-            ctx.request_repaint();
-        }
+        self.drive_playback(ctx);
 
         let mut menu_actions = Vec::new();
         let open_panels = self.workspaces.open_panels();
 
-        if !ctx.wants_keyboard_input() {
-            ctx.input(|i| {
-                let ctrl = i.modifiers.command;
-                let shift = i.modifiers.shift;
-                let alt = i.modifiers.alt;
-                if ctrl && shift && i.key_pressed(egui::Key::P) {
-                    self.palette.toggle();
-                } else if ctrl && shift && i.key_pressed(egui::Key::Z) {
-                    menu_actions.push(MenuAction::Redo);
-                } else if ctrl && i.key_pressed(egui::Key::Z) {
-                    menu_actions.push(MenuAction::Undo);
-                } else if ctrl && i.key_pressed(egui::Key::S) {
-                    menu_actions.push(MenuAction::SaveProjectDialog);
-                } else if ctrl && i.key_pressed(egui::Key::O) {
-                    menu_actions.push(MenuAction::OpenProjectDialog);
-                } else if ctrl && i.key_pressed(egui::Key::I) {
-                    menu_actions.push(MenuAction::ImportPuppetDialog);
-                } else if ctrl && i.key_pressed(egui::Key::N) {
-                    menu_actions.push(MenuAction::NewScene);
-                } else if ctrl && i.key_pressed(egui::Key::K) {
-                    menu_actions.push(MenuAction::ShowPreferences);
-                } else if i.key_pressed(egui::Key::F1) {
-                    menu_actions.push(MenuAction::ShowShortcuts);
-                } else if shift && i.key_pressed(egui::Key::F6) {
-                    menu_actions.push(MenuAction::TakeSnapshotDialog);
-                } else if alt && shift && i.key_pressed(egui::Key::Num1) {
-                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Home));
-                } else if alt && shift && i.key_pressed(egui::Key::Num2) {
-                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Rig));
-                } else if alt && shift && i.key_pressed(egui::Key::Num3) {
-                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Record));
-                } else if alt && shift && i.key_pressed(egui::Key::Num4) {
-                    menu_actions.push(MenuAction::SwitchWorkspace(WorkspaceKind::Stream));
-                } else if i.key_pressed(egui::Key::Space) {
-                    self.panel_state.playing = !self.panel_state.playing;
-                } else if i.key_pressed(egui::Key::Home) {
-                    self.panel_state.playhead_frame = 0.0;
-                }
-            });
+        self.dispatch_shortcuts(ctx, &mut menu_actions);
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::P)) {
+            self.palette.toggle();
         }
 
         egui::TopBottomPanel::top("top_menu_bar").frame(egui::Frame::NONE.fill(theme::BG_SUBHEADER).inner_margin(Margin::symmetric(6, 2))).show(
             ctx,
             |ui| {
-                menu::draw_menu_bar(ui, self.workspaces.active, &open_panels, &mut self.menu_settings, &mut menu_actions);
+                let custom = self.workspaces.custom_names();
+                let workspace_menu = menu::WorkspaceMenu { custom: &custom, active_custom: self.workspaces.active_custom() };
+                menu::draw_menu_bar(ui, self.workspaces.active, &workspace_menu, &open_panels, &mut self.menu_settings, &mut menu_actions);
             },
         );
 
@@ -380,7 +435,7 @@ impl eframe::App for PuppetCraftApp {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(msg).color(theme::TEXT_MUTED).size(11.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("✕").on_hover_text("Dismiss Message").clicked() {
                                 self.panel_state.status_message = None;
                             }
                         });
@@ -398,6 +453,8 @@ impl eframe::App for PuppetCraftApp {
                 self.handle_home_actions(home_actions);
             } else {
                 let workspace = self.workspaces.active;
+                // Recomputed while the panels draw; the maximize shortcut uses last frame's value.
+                self.panel_state.hovered_panel = None;
                 let dock_style = theme::dock_style(ui.style());
                 if let Some(dock_state) = self.workspaces.active_dock_mut() {
                     let mut viewer = StudioTabViewer {
@@ -409,6 +466,11 @@ impl eframe::App for PuppetCraftApp {
                     };
                     DockArea::new(dock_state).style(dock_style).show_inside(ui, &mut viewer);
                 }
+                // Panel-menu requests apply after the dock has drawn; an undocked panel opens over the work area.
+                let window = ui.max_rect().shrink(ui.max_rect().width().min(ui.max_rect().height()) * 0.2);
+                for request in std::mem::take(&mut self.panel_state.dock_requests) {
+                    self.workspaces.apply(request, window);
+                }
             }
         });
 
@@ -419,8 +481,8 @@ impl eframe::App for PuppetCraftApp {
                 ui.add(egui::TextEdit::singleline(&mut path).desired_width(340.0));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Run").clicked() {
-                        let frame = self.panel_state.playhead_frame as u64;
+                    if theme::pill(ui, "Run", true).clicked() {
+                        let frame = self.session.transport().frame();
                         let args = serde_json::json!({ "path": path, "frame": frame });
                         match self.session.execute(kind.command_id(), &args) {
                             Ok(_) => {
@@ -432,7 +494,7 @@ impl eframe::App for PuppetCraftApp {
                             }
                         }
                     }
-                    if ui.button("Cancel").clicked() {
+                    if theme::pill(ui, "Cancel", false).clicked() {
                         keep_open = false;
                     }
                 });
@@ -443,70 +505,44 @@ impl eframe::App for PuppetCraftApp {
         }
 
         if self.show_shortcuts {
-            let mut open = self.show_shortcuts;
-            egui::Window::new("Keyboard Shortcuts").open(&mut open).default_width(440.0).show(ctx, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.shortcuts_filter).hint_text("Filter shortcuts...").desired_width(f32::INFINITY));
-                ui.add_space(6.0);
-                let filter = self.shortcuts_filter.to_ascii_lowercase();
-                let entries = [
-                    ("Play / Pause", "Space"),
-                    ("Jump to Start", "Home"),
-                    ("Undo", "Ctrl+Z"),
-                    ("Redo", "Ctrl+Shift+Z"),
-                    ("Open Project", "Ctrl+O"),
-                    ("Save Project", "Ctrl+S"),
-                    ("Import Artwork (PSD / SVG)", "Ctrl+I"),
-                    ("New Scene", "Ctrl+N"),
-                    ("Take Snapshot (PNG)", "Shift+F6"),
-                    ("Workspace: Home", "Alt+Shift+1"),
-                    ("Workspace: Rig", "Alt+Shift+2"),
-                    ("Workspace: Record", "Alt+Shift+3"),
-                    ("Workspace: Stream", "Alt+Shift+4"),
-                    ("Preferences", "Ctrl+K"),
-                    ("Keyboard Shortcuts", "F1"),
-                    ("Puppet Triggers", "1 / 2 / 3"),
-                ];
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                    for (action, keys) in entries {
-                        if !filter.is_empty() && !action.to_ascii_lowercase().contains(&filter) && !keys.to_ascii_lowercase().contains(&filter) {
-                            continue;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(action).color(theme::TEXT_PRIMARY).size(12.0));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(egui::RichText::new(keys).color(theme::ACCENT_BLUE_TEXT).monospace().size(11.5));
-                            });
-                        });
-                    }
-                });
-            });
-            self.show_shortcuts = open;
+            self.show_shortcuts = dialogs::shortcuts(ctx, &mut self.shortcuts_filter);
         }
 
         if self.show_preferences {
-            let mut open = self.show_preferences;
-            egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false).default_width(360.0).show(ctx, |ui| {
+            self.show_preferences = self.preferences.show(ctx, &mut self.ui_scale, &mut self.menu_settings, &mut self.session);
+        }
+
+        if let Some(mut name) = self.workspace_name_dialog.take() {
+            let mut keep_open = true;
+            egui::Window::new("Save as New Workspace").collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label("Name:");
+                let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0));
+                field.request_focus();
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
-                    ui.label("Interface Scale:");
-                    if ui.add(egui::Slider::new(&mut self.ui_scale, 0.8..=1.6).step_by(0.05)).changed() {
-                        ctx.set_zoom_factor(self.ui_scale);
+                    if ui.button("Save").clicked() || enter {
+                        match self.workspaces.save_as_new(&name) {
+                            Ok(()) => {
+                                self.panel_state.status_message = Some(format!("Saved workspace \"{}\" for this session.", name.trim()));
+                                keep_open = false;
+                            }
+                            Err(WorkspaceError::EmptyName) => self.panel_state.status_message = Some("Type a name for the workspace.".to_owned()),
+                            Err(WorkspaceError::NameTaken) => {
+                                self.panel_state.status_message = Some("A workspace with that name already exists.".to_owned())
+                            }
+                            Err(WorkspaceError::BuiltIn) => {
+                                self.panel_state.status_message = Some("The home screen has no layout to save.".to_owned())
+                            }
+                        }
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        keep_open = false;
                     }
                 });
-                if let Some(scene) = self.session.document.scenes.get_mut(self.session.document.active_scene) {
-                    ui.horizontal(|ui| {
-                        ui.label("Scene Frame Rate (FPS):");
-                        ui.add(egui::DragValue::new(&mut scene.fps).range(12.0..=60.0).speed(1.0));
-                    });
-                }
-                ui.checkbox(&mut self.menu_settings.snap_to_frames, "Snap Timeline to Frames");
-                ui.checkbox(&mut self.menu_settings.countdown_before_recording, "Countdown Before Recording");
-                ui.add_space(8.0);
-                if ui.button("Reset UI Scale").clicked() {
-                    self.ui_scale = 1.0;
-                    ctx.set_zoom_factor(1.0);
-                }
             });
-            self.show_preferences = open;
+            if keep_open {
+                self.workspace_name_dialog = Some(name);
+            }
         }
 
         if let Some(outcome) = self.palette.show(ctx) {
@@ -557,10 +593,10 @@ impl eframe::App for PuppetCraftApp {
             egui::Window::new(about_title).collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.heading(format!("PuppetCraft v{} ({RELEASE_STAGE})", env!("CARGO_PKG_VERSION")));
                 ui.add_space(4.0);
-                ui.label(self.catalog.translate("Lightweight, clean-room 2D character animation studio in 100% pure Rust."));
+                ui.label(self.catalog.translate("Lightweight 2D character animation studio in 100% pure Rust."));
                 ui.label("Dual-licensed under MIT OR Apache-2.0.");
                 ui.add_space(8.0);
-                if ui.button("Close").clicked() {
+                if theme::pill(ui, "Close", true).clicked() {
                     self.show_about = false;
                 }
             });
